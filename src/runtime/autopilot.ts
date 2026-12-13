@@ -225,6 +225,9 @@ export class Autopilot {
       return { route };
     }
     const shut = this.engine.state.objects.find((o) => o.id === doorId(place) && !o.open);
+    const enter = { type: "interact", target: place.id, action: "enter" } as const;
+    if (this.engine.visitDoor(enter))
+      return { command: shut ? { type: "interact", target: shut.id, action: "knock" } : enter };
     if (shut || place.access !== "public") {
       const verdict = this.engine.doorVerdict(place, "player");
       if (verdict === "barred") return { done: `${place.name} is shut against you.` };
@@ -236,7 +239,7 @@ export class Autopilot {
       }
     }
     if (shut) return { command: { type: "interact", target: shut.id, action: "open" } };
-    return { command: { type: "interact", target: place.id, action: "enter" } };
+    return { command: enter };
   }
 
   /** Loops about the ground nearby, for no reason but the going. */

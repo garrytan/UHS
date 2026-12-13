@@ -711,6 +711,7 @@ export const playerCommandSchema = z.discriminatedUnion("type", [
     .object({
       type: z.literal("interact"),
       target: z.string().max(100),
+      uninvited: z.literal(true).optional(),
       action: z.enum([
         "talk",
         "complex",

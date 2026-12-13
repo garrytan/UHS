@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   doorAccess,
   doorApproach,
@@ -8,7 +8,9 @@ import {
   startsOpen,
 } from "../src/core/doors";
 import type { Place } from "../src/core/types";
-import { createSession, createSettingSession } from "../src/runtime/session";
+import { createSession, createSettingSession, Runtime } from "../src/runtime/session";
+import { visitGreeting } from "../src/content/history/households";
+import { resolveSetting } from "../src/content/geography/resolve";
 import { panelSetting } from "../scripts/review/panel";
 
 let serial = 0;
@@ -115,7 +117,7 @@ describe("knocking", () => {
     );
 
     // Somebody home, in daylight, who does not dislike the player.
-    const resident = e.state.actors[0];
+    const resident = e.state.actors.find(a => a.id === b.owner)!;
     resident.pos = { x: 4, y: 4, space: b.id };
     resident.trust = 1;
     e.state.clock = Math.floor(e.state.clock / 86400) * 86400 + 12 * 3600;
@@ -132,7 +134,7 @@ describe("knocking", () => {
     const b = e.world.places.find((p) => p.access === "household")!;
     const door = e.doorOf(b.id)!;
     e.state.player.pos = { ...doorApproach(b), space: "outside" };
-    const resident = e.state.actors[0];
+    const resident = e.state.actors.find(a => a.id === b.owner)!;
     resident.pos = { x: 4, y: 4, space: b.id };
     resident.trust = -1;
     e.state.clock = Math.floor(e.state.clock / 86400) * 86400 + 12 * 3600;
@@ -146,7 +148,7 @@ describe("knocking", () => {
     const b = e.world.places.find((p) => p.access === "household")!;
     const door = e.doorOf(b.id)!;
     e.state.player.pos = { ...doorApproach(b), space: "outside" };
-    const resident = e.state.actors[0];
+    const resident = e.state.actors.find(a => a.id === b.owner)!;
     resident.pos = { x: 4, y: 4, space: b.id };
     resident.trust = 2;
     e.state.clock = Math.floor(e.state.clock / 86400) * 86400 + 23 * 3600;
@@ -162,6 +164,185 @@ describe("knocking", () => {
     e.state.clock = Math.floor(e.state.clock / 86400) * 86400 + 23 * 3600;
     expect(e.doorVerdict(b, b.owner)).toBe("open");
     expect(e.doorVerdict(b, "stranger")).toBe("barred");
+  });
+});
+
+describe("private visits", () => {
+  function doorstep() {
+    const e = createSession();
+    const b = e.world.places.find(p => p.access === "household")!;
+    const door = e.doorOf(b.id)!;
+    const owner = e.state.actors.find(a => a.id === b.owner)!;
+    owner.householdId = "host";
+    e.state.households = [{ id: "host", residence: b.id, members: [owner.id], home: owner.home!, storeId: "" }];
+    owner.pos = { x: 4, y: 4, space: b.id };
+    owner.offRoutine = true;
+    const from = { ...doorApproach(b), space: "outside" };
+    e.state.player.pos = { ...from };
+    door.open = true;
+    const move = { type: "move", dx: door.pos.x - from.x, dy: door.pos.y - from.y } as const;
+    const enter = { type: "interact", action: "enter", target: b.id } as const;
+    const ask = { type: "interact", action: "knock", target: door.id } as const;
+    return { e, b, door, owner, move, enter, ask, from };
+  }
+
+  it("stops a step, Enter and seek outside, with no visit or opinion change on dismissal", () => {
+    const { e, move, enter, from, owner } = doorstep();
+    const r = new Runtime(e, { cacheTerrain: false });
+    r.ambientRate = 0;
+    const before = { clock: e.state.clock, trust: owner.trust, events: e.state.events.length };
+    try {
+      for (const c of [move, enter]) {
+        expect(act(e, c)).toMatchObject({ status: "rejected", elapsedSeconds: 0 });
+        r.command(c);
+        expect(r.visit?.title).toContain(owner.name);
+        r.command(move);
+        r.visitChoice(r.visit!, "leave");
+      }
+      r.setOff({ kind: "seek", actor: owner.id, label: owner.name });
+      r.tick();
+      expect(r.autopilot).toBeUndefined();
+      expect(r.visit?.phase).toBe("ask");
+      r.visitChoice(r.visit!, "leave");
+      expect(e.state.player.pos).toEqual(from);
+      expect({ clock: e.state.clock, trust: owner.trust, events: e.state.events.length }).toEqual(before);
+    } finally { r.dispose(); }
+  });
+
+  it.each([false, true])("asks at the actual door (open=%s) and waits for a fresh Enter", open => {
+    const { e, b, door, owner, from, enter, ask } = doorstep();
+    door.open = open;
+    b.entrance = { x: from.x + 10, y: from.y };
+    const r = new Runtime(e, { cacheTerrain: false });
+    r.ambientRate = 0;
+    try {
+      const before = e.state.clock;
+      r.command(open ? enter : ask);
+      const shown = r.visit!;
+      r.visitChoice(shown, "ask");
+      r.visitChoice(shown, "ask");
+      expect(e.state.clock).toBe(before + 30);
+      expect(door.knocked).toBe(open ? undefined : e.state.clock);
+      expect(r.visit?.reply, `${owner.activity} at ${owner.pos.space} (${owner.trust})`).toContain("Come in");
+      expect(e.state.permissions[b.owner]).toBe(e.state.clock + 3600);
+      expect(owner.trust).toBe(1);
+      expect(r.visit?.invited).toBe(true);
+      expect(e.state.player.pos).toEqual(from);
+      expect(owner.pos).not.toEqual(from);
+      r.visitChoice(r.visit!, "enter");
+      expect(e.state.player.pos.space).toBe(b.id);
+      expect(e.confronting).toBeUndefined();
+    } finally { r.dispose(); }
+  });
+
+  it("does not let a visitor, sleeper or dead resident admit anyone", () => {
+    const { e, b, owner, ask } = doorstep();
+    const guest = e.state.actors.find(a => a.id !== owner.id)!;
+    guest.pos = { ...owner.pos };
+    guest.offRoutine = true;
+    const advance = e.advance.bind(e);
+    vi.spyOn(e, "advance").mockImplementation(seconds => advance(seconds, owner.id));
+    owner.activity = "Sleeping";
+    act(e, ask);
+    expect(e.doorReply).toContain("Nobody");
+    owner.activity = "At home";
+    owner.dead = "illness";
+    act(e, ask);
+    expect(e.doorReply).toContain("Nobody");
+    expect(e.state.permissions[b.owner]).toBeUndefined();
+  });
+
+  it.each([6, 30])("an interruption at %i seconds supersedes the answer", seconds => {
+    const { e, b, door, owner, ask } = doorstep();
+    door.open = false;
+    vi.spyOn(e, "advance").mockImplementationOnce(() => {
+      e.state.clock += seconds;
+      e.state.encounter = { card: "road" } as NonNullable<typeof e.state.encounter>;
+    });
+    act(e, ask);
+    expect(e.doorReply).toBeUndefined();
+    expect(e.state.permissions[b.owner]).toBeUndefined();
+    expect(door.open).toBe(false);
+    expect(owner.pos.space).toBe(b.id);
+  });
+
+  it.each([1, 2, 9, 10])("checks permission through the crossing, including expiry at %i seconds", seconds => {
+    const { e, b, move, enter, from } = doorstep();
+    e.state.permissions[b.owner] = e.state.clock + seconds;
+    e.state.asks = [{ id: "visit", by: b.owner, kind: "go-to", place: b.id, what: "Come over", at: e.state.clock, until: e.state.clock + 3600 }];
+    expect(act(e, seconds <= 2 ? move : enter)).toMatchObject({ status: "rejected", elapsedSeconds: 0 });
+    expect(e.state.asks).toHaveLength(1);
+    expect(e.state.player.pos).toEqual(from);
+  });
+
+  it("allows home, invited and public entry without asking, but never forces a shut door", () => {
+    const { e, b, door, move, enter } = doorstep();
+    e.state.households!.push({ ...e.state.households![0], id: "shared", members: [e.state.player.id] });
+    expect(e.visitDoor(move)).toBeUndefined();
+    e.state.households!.pop();
+    e.state.permissions[b.owner] = e.state.clock + 11;
+    expect(e.visitDoor(enter)).toBeUndefined();
+    e.state.permissions[b.owner] = 0;
+    b.access = "public";
+    expect(e.visitDoor(enter)).toBeUndefined();
+    expect(e.welcomeIn(b.id)).toBe(false);
+    e.state.permissions[b.owner] = e.state.clock + 3600;
+    expect(e.welcomeIn(b.id)).toBe(true);
+    e.state.permissions[b.owner] = 0;
+    b.access = "household";
+    door.open = false;
+    expect(act(e, { ...enter, uninvited: true }).status).toBe("rejected");
+  });
+
+  it("requires a fresh separate confirmation for one uninvited visit", () => {
+    const { e, b, enter, door, from } = doorstep();
+    const r = new Runtime(e, { cacheTerrain: false });
+    try {
+      r.command(enter);
+      const first = r.visit!;
+      r.visitChoice(first, "risk");
+      r.visitChoice(first, "confirm");
+      expect(e.state.player.pos).toEqual(from);
+      door.open = false;
+      r.visitChoice(r.visit!, "confirm");
+      expect(e.state.player.pos).toEqual(from);
+      door.open = true;
+      r.command(enter);
+      r.visitChoice(r.visit!, "risk");
+      r.visitChoice(r.visit!, "confirm");
+      expect(e.state.player.pos.space).toBe(b.id);
+      expect(e.state.permissions[b.owner]).toBeUndefined();
+    } finally { r.dispose(); }
+  });
+
+  it("indexes new entrances by place and cell when another settlement activates", () => {
+    const { e, door } = doorstep();
+    const next = { ...door, id: "another-door", placeId: "another", pos: { ...door.pos, x: 500, y: 500 } };
+    e.world.activate = () => { e.world.initialObjects.push(next); };
+    e.state.player.pos = { ...next.pos, y: 501 };
+    e.populateNearby();
+    expect(e.doorOf("another")?.id).toBe(next.id);
+    expect(e.doorNear(e.state.player.pos)?.id).toBe(next.id);
+  });
+
+  it("calls out at an open Kochi courtyard, not at every door", () => {
+    const start = resolveSetting("Housewife in Kochi 360 CE", "kochi-751");
+    if ("error" in start) throw Error(start.error);
+    const s = start.setting;
+    const { owner } = doorstep();
+    expect(visitGreeting(s, owner, "caller", true)).toBe("Call out and ask");
+    expect(visitGreeting(s, owner, "caller", false)).toBe("Knock and ask");
+    expect(visitGreeting({ ...s, year: 1900 }, owner, "caller", true)).toBe("Ask to enter");
+  });
+
+  it("uses the caller's individual observance, not a city-wide rule", () => {
+    const start = resolveSetting("Istanbul 1600");
+    if ("error" in start) throw Error(start.error);
+    const { owner } = doorstep();
+    owner.id = "visitor";
+    owner.origin = { revision: 1, community: "ottoman-muslim", profile: "local", belief: "ottoman-muslim", livelihood: "merchant", notes: [] };
+    expect(visitGreeting(start.setting, owner, "visit-1", true)).toBe("Greet and ask to enter");
+    expect(visitGreeting(start.setting, owner, "visit-0", true)).toBe("Ask to enter");
   });
 });
 
@@ -217,6 +398,7 @@ describe("walking through", () => {
     expect(aligned.length / painted.length).toBeGreaterThan(0.95);
     // No door cell looked up beforehand: stepping onto one is enough.
     for (const b of aligned.slice(0, 20)) {
+      e.state.permissions[b.owner] = e.state.clock + 3600;
       const door = e.state.objects.find((o) => o.kind === "door" && o.placeId === b.id)!;
       door.open = true;
       const d = doorCell(b), from = doorApproach(b);
@@ -257,7 +439,11 @@ describe("breaking in", () => {
     act(e, { type: "interact", target: door.id, action: "close" });
     expect(door.open).toBe(true);
     // In through the wreck; they come at you and you take blows.
-    act(e, { type: "move", dx: d.x - from.x, dy: d.y - from.y });
+    if (e.visitDoor({ type: "move", dx: d.x - from.x, dy: d.y - from.y })) {
+      expect(act(e, { type: "move", dx: d.x - from.x, dy: d.y - from.y }).status).toBe("rejected");
+      expect(e.state.player.pos.space).toBe("outside");
+      act(e, { type: "interact", action: "enter", target: house.id, uninvited: true });
+    } else act(e, { type: "move", dx: d.x - from.x, dy: d.y - from.y });
     expect(e.state.player.pos.space).toBe(house.id);
     const health = e.state.player.health ?? 100;
     for (let n = 0; n < 12; n++) act(e, { type: "wait", seconds: 6 });
@@ -269,4 +455,3 @@ describe("breaking in", () => {
     expect(shout("Get out of my house. Who are you?")).toBe("GET OUT OF MY HOUSE!! WHO ARE YOU!!");
   });
 });
-

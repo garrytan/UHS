@@ -502,6 +502,13 @@ export class Agent {
       mark = { ...this.engine.state.player.pos, event: from };
     for (let i = 1; this.runtime.running && i < 20000; i++) {
       this.runtime.tick();
+      const visit = this.runtime.visit;
+      if (visit) {
+        this.runtime.visitChoice(visit, "leave");
+        this.runtime.notice = `${visit.title}. Ask to enter first.`;
+        interrupted = true;
+        break;
+      }
       await this.settle();
       // In the browser the interface must get a turn: React throws after fifty updates in one task.
       if (i % 8 === 0) await new Promise((r) => setTimeout(r));
