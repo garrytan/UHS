@@ -17592,7 +17592,7 @@ export class Engine {
     const ids = scene === "match" && words.ring ? ["venue.wrestling-ground"] : scene === "hearing" && !hall ? ["venue.kgotla", "venue.assembly"]
       : scene === "graves" ? ["burial"] : scene === "market" ? ["venue.market-ground"] : [];
     for (const id of ids) {
-      const key = nearest((o) => o.id === `${id}-ground`), first = groundFor(setting, id)?.props[0];
+      const key = nearest((o) => o.id.endsWith(`-${id}-ground`)), first = groundFor(setting, id)?.props[0];
       if (key && first) return { at: { x: key.pos.x - first.dx, y: key.pos.y - first.dy, space: "outside" }, exact: true };
     }
     const stall = scene === "market" && nearest((o) => o.prop === "marketCounter");

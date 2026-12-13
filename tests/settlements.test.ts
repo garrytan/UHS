@@ -121,6 +121,16 @@ it("keeps regional waterfronts within their dates, communities and generator rev
   expect(planSettlement(site,packForSetting(nile),"fishing-waterfront-review",sample,[]).waterfront).toBeUndefined();
 });
 describe("settlement layout and movement", () => {
+  it("keeps the same assembly ground furniture distinct in neighboring towns", () => {
+    const s = setting("Farmer in Seoul 1750");
+    const ids = [0, 1].flatMap((cx) => {
+      const site = { id: `s${cx}_0`, cx, cy: 0, center: { x: 300 * cx, y: 0 }, home: cx === 0, profile: settlementProfile(s) };
+      const plan = planSettlement(site, packForSetting(s), "doors-regression", flat, []);
+      expect(plan.objects.some(o => o.prop === "seatStone")).toBe(true);
+      return plan.objects.map(o => o.id);
+    });
+    expect(new Set(ids).size).toBe(ids.length);
+  });
   it("routes by travel cost, reports budget exhaustion, and avoids blocked tiles", () => {
     const cost = (p: { x: number; y: number }) =>
       p.y === 0 && p.x > 0 && p.x < 8 ? 8 : 1;

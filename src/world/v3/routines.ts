@@ -1393,7 +1393,7 @@ function layGround(plan: SettlementPlan, pack: Pack, sample: Sample, id: string,
             if (prop !== "tree" && !def) return;
             if (prop === "tree" || def.solid) plan.solid.add(cellKey(at.x, at.y));
             plan.objects.push({
-              id: i ? `${id}-ground-${i}` : `${id}-ground`,
+              id: `${plan.site.id}-${id}-ground${i ? `-${i}` : ""}`,
               ...(prop === "tree"
                 ? { name: "Shade tree", kind: "tree", sprite: landmarkTree(pack.setting, "common") ?? pack.trees[0] }
                 : { name: def.name, kind: "monument", prop, sprite: v === undefined ? propSprite(prop) : propSprite(prop)?.replace(/-\d+$/, `-${v}`) }),
@@ -1438,7 +1438,7 @@ function markOpenVenue(plan: SettlementPlan, venue: Venue, from: Point) {
         if (!free(x, y)) continue;
         plan.solid.add(cellKey(x, y));
         plan.objects.push({
-          id: `${venue.id}-marker`,
+          id: `${plan.site.id}-${venue.id}-marker`,
           name: venue.marker!.name,
           description: venue.marker!.description,
           kind: "monument",
@@ -1604,7 +1604,7 @@ export function placeFor(
     case "graves": {
       const own = actor?.householdId && plan.kinGraves?.[actor.householdId];
       if (own) return { pos: { ...own, y: own.y + 1 }, toward: "the family grave" };
-      const grave = plan.objects.find((o) => /-gravestone-|^burial-ground/.test(o.id));
+      const grave = plan.objects.find((o) => /-gravestone-|-burial-ground/.test(o.id));
       return grave ? { pos: grave.pos, toward: "the burial ground" }
         : placeFor(plan, seed, id, home, work, year, "sanctuary", subject, shared, actor);
     }

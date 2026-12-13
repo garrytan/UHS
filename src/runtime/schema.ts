@@ -964,6 +964,8 @@ const faunaGroup = z
     market: z.string().optional(),
     gateId: z.string().optional(),
     pasture: pos.optional(),
+    house: z.string().optional(),
+    roost: pos.optional(),
     route: z.array(point).optional(),
     fold: z.boolean().optional(),
     refuge: point.optional(),

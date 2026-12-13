@@ -1212,9 +1212,11 @@ describe("shared deterministic foundation", () => {
   it("keeps young animals with their herd after import", () => {
     const save = createSession().snapshot();
     const pos = save.player.pos;
-    save.fauna = [{ id: "calves", speciesId: "calf", follows: "herd", members: [{ ...pos, direction: 1 }],
+    save.fauna = [{ id: "calves", speciesId: "calf", follows: "herd", house: "byre", roost: pos, members: [{ ...pos, direction: 1 }],
       pos, home: pos, homeRadius: 12, state: "graze", nextDecisionAt: 0, stride: 0, since: 0 }];
-    expect(restoreSession(save).state.fauna?.[0].follows).toBe("herd");
+    const calves = restoreSession(save).state.fauna?.[0];
+    expect(calves?.follows).toBe("herd");
+    expect(calves).toMatchObject({ house: "byre", roost: pos });
   });
   it("accepts objects from a large city but keeps the world size bounded", () => {
     const object = createSession().state.objects[0];
