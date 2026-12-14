@@ -848,6 +848,85 @@ describe("shared deterministic foundation", () => {
     expect(ask.meet).toEqual(a.work);
     expect(commandSchema.safeParse({ type: "choose", card: `help:${ask.id}`, choice: 2 }).success).toBe(true);
   });
+  it("Kochi fishing lesson cannot silently turn into a hostile brawl or broken-arm blackout, while deliberate hostility remains possible", () => {
+    const e = smallSession(settingFor(places.find((p) => p.id === "london")!, 1750), "kochi-fishing");
+    const s = e.state, p = s.player;
+    const humans = s.actors.filter((x) => x.kind === "human" && !x.dead && x.householdId !== p.householdId);
+    const fisher = humans[0], brawler = humans[1];
+    fisher.name = "Kavitha";
+    fisher.role = "Fisher";
+    fisher.trust = 1;
+    fisher.health = 100;
+    delete fisher.shuns;
+    fisher.pos = { ...fisher.work };
+    p.pos = { ...fisher.work, x: fisher.work.x + 1 };
+    p.health = 100;
+    const basket: import("../src/core/types").WorldObject = {
+      id: "kochi-landing-baskets",
+      name: "Baskets for the fresh catch",
+      kind: "container",
+      prop: "basket",
+      sprite: "basket",
+      pos: { ...p.pos, x: p.pos.x + 1 },
+      owner: fisher.id,
+      inventory: {},
+    };
+    s.objects.push(basket);
+    e.answerAsk(fisher, "accepted", { kind: "help", target: fisher.name, what: "fish with hand lines" });
+    const ask = s.asks![0];
+    const step = () => (e as unknown as { helpStep(): void }).helpStep();
+
+    // 1. Nearby active brawl pauses the lesson instead of running a 150-minute beating into broken-arm blackout.
+    brawler.pos = { ...p.pos, y: p.pos.y + 1 };
+    brawler.health = 100;
+    brawler.terror = { fight: true, place: p.pos.space, until: s.clock + 900, strikeAfter: s.clock, cause: "anger" };
+    e.cards = [];
+    step();
+    expect(e.cards).toHaveLength(0);
+    ask.offered = s.clock;
+    const card = { kind: "speech" as const, title: "fisher", text: "Let's fish.", speaker: fisher.id, choose: { card: `help:${ask.id}`, choices: [] } };
+    expect(e.canShowCard(card)).toBe(false);
+    const beforeClock = s.clock, beforeHp = p.health;
+    expect(act(e, { type: "choose", card: `help:${ask.id}`, choice: 2 }).status).toBe("rejected");
+    expect(s.clock).toBe(beforeClock);
+    expect(p.health).toBe(beforeHp);
+    expect(e.setback).toBeUndefined();
+    delete brawler.terror;
+
+    // 2. Mid-shift collapse/setback aborts lesson rewards rather than crediting XP/debt/fish after blackout.
+    const origAdvance = e.advance.bind(e);
+    e.advance = (secs: number) => {
+      origAdvance(secs);
+      e.setback = { serial: (e.setback?.serial ?? 0) + 1, kicker: "YOU WAKE", title: "Carried home", text: "You have a broken arm.", injury: "broken-arm" };
+    };
+    e.lastChoice = undefined;
+    expect(act(e, { type: "choose", card: `help:${ask.id}`, choice: 2 }).status).toBe("completed");
+    expect(e.lastChoice).toBeUndefined();
+    expect(fisher.owes).toBeUndefined();
+    e.advance = origAdvance;
+
+    // 3. Ordinary fishing lesson completes safely when no fight is active, leaving baskets untouched.
+    e.setback = undefined;
+    fisher.trust = 1;
+    p.memories = [];
+    e.answerAsk(fisher, "accepted", { kind: "help", target: fisher.name, what: "fish with hand lines" });
+    const cleanAsk = s.asks![0];
+    e.cards = [];
+    step();
+    expect(e.cards[0]?.choose?.card).toBe(`help:${cleanAsk.id}`);
+    expect(act(e, { type: "choose", card: `help:${cleanAsk.id}`, choice: 2 }).status).toBe("completed");
+    expect(fisher.trust).toBeGreaterThanOrEqual(4);
+    expect(fisher.owes).toBe(true);
+    expect(fisher.terror).toBeUndefined();
+    expect(p.memories.some((m) => m.startsWith("property:"))).toBe(false);
+    expect(basket.carriedBy).toBeUndefined();
+
+    // 4. Negative control: deliberate theft of the fisher's baskets still provokes hostility normally.
+    const beforeSteal = fisher.trust;
+    expect(act(e, { type: "interact", target: basket.id, action: "pickup" }).status).toBe("completed");
+    expect(fisher.trust).toBe(beforeSteal - 8);
+    expect(p.memories).toContain(`property:${basket.id}`);
+  });
   it("recovery credits a living bystander, not the person who put you down", () => {
     const e = createSession("roman", "rescuer");
     const s = e.state;

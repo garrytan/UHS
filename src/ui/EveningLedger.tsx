@@ -299,7 +299,7 @@ export function EveningLedger({
   const dayOfSeason = (evening.day % 28) + 1;
   const year = setting?.year ?? engine.world.pack.year;
   return (
-    <div className="evening" role="dialog" aria-modal="true" aria-label="The day's account">
+    <div className="evening" role="dialog" aria-modal="true" data-modal="true" aria-label="The day's account">
       <SplashStars />
       <div
         className="evening-moon"

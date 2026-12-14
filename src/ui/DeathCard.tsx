@@ -105,6 +105,8 @@ export function DeathCard({ runtime, onClose }: { runtime: Runtime; onClose: () 
     <div
       className={`collapse-notice death-card stage-${stage}`}
       role="alertdialog"
+      aria-modal="true"
+      data-modal="true"
       aria-label={`${p.name} has died`}
       onClick={skip}
       onKeyDown={(e) => (e.key === "Enter" || e.key === " " || e.key === "Escape") && skip()}

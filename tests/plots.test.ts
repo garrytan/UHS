@@ -24,7 +24,7 @@ import { doorApproach } from "../src/core/doors";
 import { markOf } from "../src/core/kin";
 import type { PlayerCommand, Position, Stats } from "../src/core/types";
 import { taskView, tasksOf } from "../src/ui/task-view";
-import { cardCloseGate } from "../src/ui/PlotCard";
+import { cardCloseGate, cardKeyBlocked } from "../src/ui/PlotCard";
 import { smallSession } from "./fixtures";
 
 const setting = settingFor(places.find((p) => p.id === "london")!, 1750);
@@ -977,5 +977,17 @@ describe("plots played out in London, 1750", () => {
     normal.flush();
     expect(closed).toBe(2);
     expect(thenCalled).toBe(2);
+  });
+  it("blocks PlotCard key capture when typing in a field or under a higher modal", () => {
+    const host = { contains: (other: unknown) => other === section } as unknown as HTMLElement;
+    const section = { closest: () => host } as unknown as HTMLElement;
+    const higher = { contains: () => false } as unknown as HTMLElement;
+    const docWithPlotTop = { querySelectorAll: () => [host] } as unknown as Document;
+    const docWithSetbackTop = { querySelectorAll: () => [host, higher] } as unknown as Document;
+    expect(cardKeyBlocked({ tagName: "INPUT" } as unknown as EventTarget, section, docWithPlotTop)).toBe(true);
+    expect(cardKeyBlocked({ tagName: "TEXTAREA" } as unknown as EventTarget, section, docWithPlotTop)).toBe(true);
+    expect(cardKeyBlocked({ tagName: "DIV", isContentEditable: true } as unknown as EventTarget, section, docWithPlotTop)).toBe(true);
+    expect(cardKeyBlocked({ tagName: "BUTTON" } as unknown as EventTarget, section, docWithPlotTop)).toBe(false);
+    expect(cardKeyBlocked({ tagName: "BUTTON" } as unknown as EventTarget, section, docWithSetbackTop)).toBe(true);
   });
 });

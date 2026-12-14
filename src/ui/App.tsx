@@ -415,6 +415,8 @@ export function App({ runtime, onReady, active = true }: { runtime: Runtime; wri
     return () => { runtime.onBedtime = undefined; };
   }, [runtime]);
   const [card, setCard] = useState<PlotCardData>();
+  const [setbackAck, setSetbackAck] = useState(() => ({ engine: runtime.engine, serial: runtime.engine.setback?.serial ?? 0 }));
+  const dismissedSetback = setbackAck.engine === runtime.engine ? setbackAck.serial : 0;
   const [opening, setOpening] = useState<PlotCardData>();
   const [inspecting, setInspecting] = useState<string>();
   const [making, setMaking] = useState<{ first?: string }>();
@@ -468,11 +470,6 @@ export function App({ runtime, onReady, active = true }: { runtime: Runtime; wri
   }, [modal]);
   const evening = runtime.engine.state.evening;
   const eveningSeen = useRef(evening?.day);
-  useEffect(() => {
-    if (!evening || evening.day === eveningSeen.current) return;
-    eveningSeen.current = evening.day;
-    setModal("evening");
-  }, [evening]);
   const phone = usePhoneLayout();
   const headerActions = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -599,7 +596,11 @@ export function App({ runtime, onReady, active = true }: { runtime: Runtime; wri
   // A hotkey presses its button on screen too, so the shortcut teaches itself.
   useEffect(() => {
     const flash = (e: KeyboardEvent) => {
-      if (e.repeat || (e.target as HTMLElement).closest?.("input, textarea")) return;
+      if (
+        e.repeat ||
+        (e.target as HTMLElement).closest?.("input, textarea") ||
+        document.querySelector('[data-modal="true"], [data-world-input-blocked="true"]')
+      ) return;
       const key = e.key.length === 1 ? e.key.toUpperCase() : e.key;
       const button = [...document.querySelectorAll<HTMLElement>(".desktop-bottom-bar .quick-actions kbd")]
         .find((k) => k.textContent === key)?.closest("button");
@@ -618,8 +619,9 @@ export function App({ runtime, onReady, active = true }: { runtime: Runtime; wri
     const t = window.setTimeout(() => setHintsOn(false), 60_000);
     return () => window.clearTimeout(t);
   }, [hintsShown]);
+  const setbackOpen = modal !== "world" && !p.dead && !!runtime.engine.setback && runtime.engine.setback.serial > dismissedSetback;
   // A conversation leaves the world live, so the player can walk away from it.
-  const touchBlocked = runtime.workInProgress || (!!modal && modal !== "dialogue") || audioOpen || characterOpen || portraitOpen || !!card || !!inspecting || !!making || !!sky || !!task || (phone && (sheetOpen || narratorOpen || restOpen));
+  const touchBlocked = runtime.workInProgress || (!!modal && modal !== "dialogue") || audioOpen || characterOpen || portraitOpen || !!card || !!inspecting || !!making || !!gaming || !!device || !!computer || !!instrument || !!runtime.fishing || !!bedtime || !!sky || !!task || !!p.dead || setbackOpen || (phone && (sheetOpen || narratorOpen || restOpen));
   useEffect(() => { if (touchBlocked) runtime.stop(); }, [touchBlocked, runtime]);
   useEffect(() => {
     if (!modal && !audioOpen && !sky && !task) return;
@@ -768,22 +770,40 @@ export function App({ runtime, onReady, active = true }: { runtime: Runtime; wri
       if (phone) setSidebar(false);
     } else showStep();
   };
+  // A card waits under anything opened over the world, rather than sitting on top of it.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const fishingStarted = useMemo(() => runtime.fishing && (fishingTest.current ?? fishingStart(runtime)), [runtime.fishing]);
+  const covered = runtime.workInProgress || !!runtime.fishing || !!instrument || !!computer || !!runtime.engine.pendingComputer || !!modal || !!task || !!sky || audioOpen || characterOpen || portraitOpen || !!bedtime || !!inspecting || !!making || !!gaming || !!device || !!p.dead || setbackOpen;
+  useEffect(() => {
+    if (!evening || evening.day === eveningSeen.current || card || covered) return;
+    eveningSeen.current = evening.day;
+    setModal("evening");
+  }, [evening, card, covered]);
+  useEffect(() => {
+    if (!setbackOpen && !p.dead) return;
+    setModal((m) => (m === "world" ? m : null));
+    setDialogueActorId(null);
+    setCard(undefined);
+  }, [setbackOpen, p.dead]);
+  useEffect(() => {
+    runtime.hold(!!bedtime || (!!card && !covered));
+  }, [runtime, bedtime, card, covered]);
   useEffect(() => {
     const reaction = runtime.engine.witnessedOffense;
-    if (!reaction || (modal && modal !== "dialogue") || runtime.engine.fighting()) return;
+    if (!reaction || card || covered || runtime.engine.fighting()) return;
     runtime.engine.witnessedOffense = undefined;
     if (obs.clock - reaction.at > 30) return;
     setSaid(undefined);
     setDialogueActorId(reaction.id);
     setSituation(reaction.situation);
     setModal("dialogue");
-  }, [view, modal, obs.clock, runtime]);
+  }, [view, card, covered, obs.clock, runtime]);
   useEffect(() => {
     const id = runtime.engine.allyCall;
-    if (!id || modal === "dialogue") return;
+    if (!id || card || covered) return;
     runtime.engine.allyCall = undefined;
     openDialogue(id);
-  }, [view]);
+  }, [view, card, covered]);
   useEffect(() => {
     const id = runtime.engine.brokeOff;
     if (!id) return;
@@ -811,12 +831,12 @@ export function App({ runtime, onReady, active = true }: { runtime: Runtime; wri
     const complaint = runtime.engine.blockComplaint;
     if (!complaint) return;
     // A grievance goes stale: nobody rounds on you a minute later.
-    if (modal && obs.clock - complaint.at < 5) return;
+    if ((card || covered) && obs.clock - complaint.at < 5) return;
     runtime.engine.blockComplaint = undefined;
-    if (modal || obs.clock - complaint.at > 5 || runtime.engine.fighting()) return;
+    if (card || covered || obs.clock - complaint.at > 5 || runtime.engine.fighting()) return;
     openDialogue(complaint.id, "The player has just bumped into you again. You turn to them and say something about it.");
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [runtime, obs.clock, modal]);
+  }, [runtime, obs.clock, card, covered]);
   const [storyLook, setStoryLook] = useState<StoryLook>(() => {
     try {
       return localStorage.getItem(STORY_LOOK_KEY) === "pixel" ? "pixel" : "framed";
@@ -824,11 +844,7 @@ export function App({ runtime, onReady, active = true }: { runtime: Runtime; wri
       return "framed";
     }
   });
-  // A card waits under anything opened over the world, rather than sitting on top of it.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  const fishingStarted = useMemo(() => runtime.fishing && (fishingTest.current ?? fishingStart(runtime)), [runtime.fishing]);
-  const covered = runtime.workInProgress || !!runtime.fishing || !!instrument || !!computer || !!runtime.engine.pendingComputer || !!modal || !!task || !!sky || audioOpen || characterOpen || portraitOpen || !!bedtime;
-  arrivalBlocked.current = covered || !!card || !!inspecting || !!making || !!gaming || !!device || !!p.dead;
+  arrivalBlocked.current = covered || !!card;
   useEffect(() => {
     const next = runtime.engine.pendingInstrument;
     if (!next) return;
@@ -1062,11 +1078,23 @@ export function App({ runtime, onReady, active = true }: { runtime: Runtime; wri
       setSheetSnap(sheetSnap === "peek" ? "half" : "peek");
     }
   };
+  const overlayRef = useRef({
+    blocked: false,
+    ownEscape: false,
+    critical: false,
+  });
+  overlayRef.current = {
+    blocked: covered || !!card || setbackOpen || !!p.dead,
+    ownEscape: !!(setbackOpen || p.dead || card || inspecting || making || gaming || device || computer || instrument || sky || task || bedtime || runtime.fishing),
+    critical: !!(setbackOpen || p.dead),
+  };
   useEffect(() => {
     let fieldHold: string | undefined, nextStroke = 0;
     const listener = (e: KeyboardEvent) => {
       if (runtime.timeTravelLocked || runtime.workInProgress || modal === "world") return;
+      const overlay = overlayRef.current;
       if ((e.metaKey || e.ctrlKey) && e.code === "Digit3") {
+        if (overlay.critical) return;
         e.preventDefault();
         if (!e.repeat) {
           setCharacterOpen((open) => !open);
@@ -1077,6 +1105,7 @@ export function App({ runtime, onReady, active = true }: { runtime: Runtime; wri
         return;
       }
       if ((e.metaKey || e.ctrlKey) && e.code === "Digit1") {
+        if (overlay.critical) return;
         e.preventDefault();
         if (!e.repeat) {
           setAudioOpen((open) => !open);
@@ -1086,6 +1115,7 @@ export function App({ runtime, onReady, active = true }: { runtime: Runtime; wri
         return;
       }
       if (e.key === "Escape") {
+        if (overlay.ownEscape || document.querySelector(".life-story")) return;
         setCharacterOpen(false);
         setPortraitOpen(false);
         setAudioOpen(false);
@@ -1099,7 +1129,8 @@ export function App({ runtime, onReady, active = true }: { runtime: Runtime; wri
         e.target instanceof HTMLSelectElement ||
         modal ||
         audioOpen ||
-        document.querySelector('[data-modal="true"]') ||
+        overlay.blocked ||
+        document.querySelector('[data-modal="true"], [data-world-input-blocked="true"]') ||
         (e.target instanceof HTMLElement &&
           (e.target.isContentEditable || e.target.tagName === "BUTTON")) ||
         e.metaKey ||
@@ -1953,7 +1984,7 @@ export function App({ runtime, onReady, active = true }: { runtime: Runtime; wri
             />
             </Suspense>
           )}
-          {modal !== "world" && (p.dead ? <DeathCard runtime={runtime} onClose={openWorld} /> : <SetbackCard setback={runtime.engine.setback} />)}
+          {modal !== "world" && (p.dead ? <DeathCard runtime={runtime} onClose={openWorld} /> : <SetbackCard setback={runtime.engine.setback} dismissed={dismissedSetback} onDismiss={(serial) => setSetbackAck({ engine: runtime.engine, serial })} />)}
           <BagFlights
             inventory={p.inventory}
             world={obs.manifest.seed}

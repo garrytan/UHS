@@ -6140,7 +6140,7 @@ button:disabled {
 .collapse-notice {
   position: absolute;
   inset: 0;
-  z-index: 40;
+  z-index: 920;
   display: grid;
   place-items: center;
   background: #05070fe8;

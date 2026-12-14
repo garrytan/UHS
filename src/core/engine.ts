@@ -7631,6 +7631,12 @@ export class Engine {
       (a) => !a.dead && a.terror?.fight && clock <= a.terror.until && a.pos.space === this.state.player.pos.space,
     );
   }
+  private threatNear(radius = 10) {
+    const p = this.state.player, clock = this.state.clock;
+    return this.state.actors.some(
+      (o) => !o.dead && o.terror?.fight && clock <= o.terror.until && o.pos.space === p.pos.space && distance(o.pos, p.pos) <= radius,
+    );
+  }
   /** What someone yells mid-fight, over their head. */
   private shout(a: Actor, text?: string) {
     const lines = a.terror?.cause === "fright" ? ["Help! Somebody help!", "Leave us alone!"]
@@ -16258,15 +16264,7 @@ export class Engine {
             this.faceEachOther(a);
             return;
           }
-          const threatNear = this.state.actors.some(
-            (o) =>
-              !o.dead &&
-              o.terror?.fight &&
-              this.state.clock <= o.terror.until &&
-              o.pos.space === p.pos.space &&
-              distance(o.pos, p.pos) <= 10,
-          );
-          if (threatNear) {
+          if (this.threatNear()) {
             this.faceEachOther(a);
             return;
           }
@@ -18475,7 +18473,7 @@ export class Engine {
   }
   private atHelp(ask: Ask, a: Actor) {
     return ask.kind === "help" && ask.accepted && ask.meet && this.state.clock <= ask.until &&
-      this.canWorkTogether(a) && distance(a.pos, ask.meet) < 3 && distance(a.pos, this.state.player.pos) < 4;
+      this.canWorkTogether(a) && !this.threatNear() && distance(a.pos, ask.meet) < 3 && distance(a.pos, this.state.player.pos) < 4;
   }
   /** Someone the player has promised to help sets off for their work, and
    * waits there. */
@@ -18534,9 +18532,10 @@ export class Engine {
     const c = HELP[n];
     const skill = this.helpSkill(a), first = a.name.split(" ")[0];
     const won = !c.odds || this.rng(id) < oddsOf({ stat: c.stat, skill, odds: c.odds }, this.stats(), this.skillLevel(skill));
+    const setbackBefore = this.setback?.serial;
     this.grant(ask, a);
     this.advance(c.minutes * 60);
-    if (p.dead) return;
+    if (p.dead || this.setback?.serial !== setbackBefore) return;
     p.fatigue = Math.min(100, p.fatigue + c.fatigue);
     this.grantXp(skill, c.xp);
     const alive = !a.dead && this.state.actors.includes(a);

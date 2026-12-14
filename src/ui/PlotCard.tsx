@@ -218,17 +218,24 @@ function Odds({ p }: { p: number }) {
 type WorkChoice = NonNullable<Card["choose"]>["choices"][number];
 /** A work card's answers: numbered, nothing chosen until a key or a click,
  * and not at all for a moment after the text has finished. */
-function WorkChoices({ choices, ready, onPick, onLater }: { choices: WorkChoice[]; ready: boolean; onPick: (index: number) => void; onLater?: () => void }) {
+function WorkChoices({ choices, ready, leaving, panel, onPick, onLater }: { choices: WorkChoice[]; ready: boolean; leaving?: boolean; panel: React.RefObject<HTMLElement | null>; onPick: (index: number) => void; onLater?: () => void }) {
   const [armed, setArmed] = useState(false);
+  const list = useRef<HTMLOListElement>(null);
   useEffect(() => {
     if (!ready) return;
     const t = window.setTimeout(() => setArmed(true), 450);
     return () => window.clearTimeout(t);
   }, [ready]);
   useEffect(() => {
+    if (!armed || leaving || cardKeyBlocked(document.activeElement, panel.current)) return;
+    const active = document.activeElement as HTMLElement | null;
+    if (!active || active === document.body || active === panel.current || !panel.current?.contains(active))
+      list.current?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus({ preventScroll: true });
+  }, [armed, leaving, panel]);
+  useEffect(() => {
     const key = (e: KeyboardEvent) => {
       const c = choices[Number(e.key) - 1];
-      if (!armed || !c || c.unavailable) return;
+      if (!armed || leaving || !c || c.unavailable || cardKeyBlocked(e.target, panel.current)) return;
       e.preventDefault();
       e.stopPropagation();
       onPick(c.index);
@@ -237,7 +244,7 @@ function WorkChoices({ choices, ready, onPick, onLater }: { choices: WorkChoice[
     return () => window.removeEventListener("keydown", key, true);
   });
   return (
-    <ol className="work-choices" data-armed={armed || undefined}>
+    <ol ref={list} className="work-choices" data-armed={armed || undefined}>
       {choices.map((c, i) => (
         <li key={c.index}>
           <button disabled={!armed || !!c.unavailable} data-unavailable={c.unavailable ? true : undefined} onClick={() => onPick(c.index)}>
@@ -398,6 +405,22 @@ export function plotColours(runtime: Runtime) {
   } as CSSProperties;
 }
 
+export function cardKeyBlocked(
+  target: EventTarget | null,
+  panel: HTMLElement | null,
+  doc: Document | undefined = typeof document !== "undefined" ? document : undefined,
+) {
+  const el = target as { tagName?: string; isContentEditable?: boolean } | null;
+  if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable))
+    return true;
+  if (!panel || !doc) return false;
+  const modals = [...doc.querySelectorAll<HTMLElement>('[data-modal="true"]')];
+  if (!modals.length) return false;
+  const host = panel.closest<HTMLElement>('[data-modal="true"]') ?? panel;
+  const top = modals.at(-1);
+  return !!top && top !== host && !host.contains(top);
+}
+
 export function cardCloseGate(
   onClose: () => void,
   schedule = (fn: () => void, ms: number) => window.setTimeout(fn, ms),
@@ -540,22 +563,41 @@ export function PlotCard({ runtime, card, look: dress, onLook, onAnswer, onClose
   useEffect(() => {
     if (withdrawn) return;
     const previous = document.activeElement as HTMLElement | null;
-    begin.current?.focus({ preventScroll: true });
+    (begin.current ?? section.current)?.focus({ preventScroll: true });
     onLook(card.focus ?? card.speaker);
     return () => previous?.focus({ preventScroll: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   useEffect(() => {
+    if (!withdrawn && outcome) begin.current?.focus({ preventScroll: true });
+  }, [withdrawn, outcome]);
+  useEffect(() => {
     const key = (e: KeyboardEvent) => {
+      if (cardKeyBlocked(e.target, section.current)) return;
       if (e.key === "Tab" && section.current) {
-        const controls = [...section.current.querySelectorAll<HTMLButtonElement>("button")].filter((button) => button.getClientRects().length);
-        const first = controls[0], last = controls.at(-1);
-        if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last?.focus(); }
-        else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first?.focus(); }
+        const controls = [...section.current.querySelectorAll<HTMLElement>('button:not(:disabled), summary, a[href], [tabindex="0"]')]
+          .filter((el) => el.getClientRects().length);
+        if (!controls.length) {
+          e.preventDefault();
+          section.current.focus({ preventScroll: true });
+          return;
+        }
+        const first = controls[0], last = controls.at(-1)!;
+        const active = document.activeElement as HTMLElement | null;
+        if (!active || !section.current.contains(active) || active === section.current) {
+          e.preventDefault();
+          (e.shiftKey ? last : first).focus({ preventScroll: true });
+        } else if (e.shiftKey && active === first) { e.preventDefault(); last.focus({ preventScroll: true }); }
+        else if (!e.shiftKey && active === last) { e.preventDefault(); first.focus({ preventScroll: true }); }
         return;
       }
       if (e.key === "Escape") asked ? setAsked(undefined) : close();
       else if (!done && (e.key === "Enter" || e.key === " ")) finish();
+      else if (done && (e.key === "Enter" || e.key === " ") && begin.current && (outcome || !card.choose)) {
+        const target = e.target as HTMLElement | null;
+        if (target?.closest?.("summary, a[href]") || (target?.closest?.("button") && target.closest("button") !== begin.current)) return;
+        begin.current.click();
+      }
       else return;
       e.preventDefault();
       e.stopPropagation();
@@ -629,6 +671,8 @@ export function PlotCard({ runtime, card, look: dress, onLook, onAnswer, onClose
                 choices={card.choose.choices}
                 onLater={help ? () => close() : undefined}
                 ready={done}
+                leaving={leaving}
+                panel={section}
                 onPick={(index) => {
                   if (leaving) return;
                   void gameAudio()?.interfaceSound("commit");
@@ -656,11 +700,21 @@ export function PlotCard({ runtime, card, look: dress, onLook, onAnswer, onClose
       </>
     );
     return (
-      <div className="plot-floor" data-look={dress} style={colours} data-leaving={leaving || undefined}>
+      <div
+        className="plot-floor"
+        data-modal="true"
+        data-look={dress}
+        style={colours}
+        data-leaving={leaving || undefined}
+        onKeyDown={(e) => { if (!e.metaKey && !e.ctrlKey && !e.altKey) e.stopPropagation(); }}
+      >
         <section
+          ref={section}
+          tabIndex={-1}
           className="plot-speech"
           data-portrait={speaker ? true : undefined}
           role="dialog"
+          aria-modal="true"
           aria-label={speaker ? `${speaker.name} speaks` : card.title}
           onClick={() => !done && finish()}
         >
@@ -691,8 +745,15 @@ export function PlotCard({ runtime, card, look: dress, onLook, onAnswer, onClose
   );
   const place = card.kind === "ending" ? `${where} · the end` : where;
   return createPortal(
-    <div className="plot-veil" data-modal="true" data-look={dress} style={colours} data-leaving={leaving || undefined}>
-      <section ref={section} className="plot-card" data-kind={card.kind} role="dialog" aria-modal="true" aria-label={card.title}>
+    <div
+      className="plot-veil"
+      data-modal="true"
+      data-look={dress}
+      style={colours}
+      data-leaving={leaving || undefined}
+      onKeyDown={(e) => { if (!e.metaKey && !e.ctrlKey && !e.altKey) e.stopPropagation(); }}
+    >
+      <section ref={section} tabIndex={-1} className="plot-card" data-kind={card.kind} role="dialog" aria-modal="true" aria-label={card.title}>
         {dress === "framed" ? (
           <Frame>
             <i className="plot-band" aria-hidden="true" />

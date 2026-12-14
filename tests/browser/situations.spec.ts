@@ -604,3 +604,215 @@ test("walking indoors does not replay an earlier swing", async ({ page }) => {
   await page.waitForFunction((until) => (window as any).uhsGame.scene.getScene("world").time.now > until, until);
   expect(await page.evaluate(() => (window as any).indoorSwings)).toBe(1);
 });
+
+test("Kochi fishing lesson causal chain (ask -> shortcut -> theft -> brawl -> blackout) stays isolated behind modals, stacks SetbackCard over PlotCard and DialogueModal, and preserves intentional theft", async ({ page }) => {
+  test.setTimeout(300000);
+  let resolveReply!: () => void;
+  const replyGate = new Promise<void>((resolve) => { resolveReply = resolve; });
+  await page.route("**/api/dialogue", async (route) => {
+    const body = route.request().postDataJSON();
+    if (body?.user?.includes("Player says: Teach me?")) await replyGate;
+    await route.fulfill({ json: { text: "Watch the line.", regard: 0 } });
+  });
+  await page.goto("/?start=Housewife%20in%20Kochi%20360%20CE&seed=kochi-751&go=1");
+  await page.getByRole("button", { name: /Enter life/ }).click({ timeout: 120000 });
+  await expect(page.locator(".game-container canvas")).toHaveAttribute("data-ready", "true", { timeout: 120000 });
+  await expect(page.locator(".plot-card")).toBeHidden();
+
+  const ids = await page.evaluate(() => {
+    const r = (window as any).__uhs, e = r.engine, s = e.state;
+    r.stop();
+    r.ambientRate = 0;
+    e.cards = [];
+    s.plot = undefined;
+    const fisher = s.actors.find((a: any) => a.kind === "human" && !a.dead && /fish/i.test(a.role) && a.householdId !== s.player.householdId)
+      ?? s.actors.find((a: any) => a.kind === "human" && !a.dead && a.householdId !== s.player.householdId);
+    fisher.role = "Fisher";
+    fisher.trust = 1;
+    fisher.health = 100;
+    delete fisher.terror;
+    delete fisher.shuns;
+    fisher.pos = { ...s.player.pos, x: s.player.pos.x + 1 };
+    fisher.work = { ...fisher.pos };
+    s.player.direction = 1;
+    s.player.memories = [];
+    delete s.player.held;
+    delete s.player.heldItem;
+    const basket = {
+      id: "kochi-test-landing-baskets",
+      name: "Baskets for the fresh catch",
+      kind: "container",
+      prop: "basket",
+      sprite: "basket",
+      pos: { ...s.player.pos, y: s.player.pos.y + 1 },
+      owner: fisher.id,
+      inventory: {},
+    };
+    s.objects = s.objects.filter((o: any) => o.id !== basket.id);
+    s.objects.push(basket);
+    e.answerAsk(fisher, "accepted", { kind: "help", target: fisher.name, what: "fish with hand lines" });
+    (e as any).helpStep();
+    r.emit();
+    return { fisherId: fisher.id, fisherName: fisher.name, basketId: basket.id };
+  });
+
+  // 1. Fishing lesson PlotCard owns input: every gameplay shortcut must NOT steal, move, fight, or open background modals.
+  const plotFloor = page.locator(".plot-floor[data-modal='true']");
+  const floor = page.locator(".plot-floor .plot-speech");
+  await expect(floor).toBeVisible();
+  await expect(plotFloor).toBeVisible();
+  const plotFloorZ = await plotFloor.evaluate((el) => Number(getComputedStyle(el).zIndex));
+  const posAtCardOpen = await page.evaluate(() => ({ ...(window as any).__uhs.engine.state.player.pos }));
+  await page.locator(".game-container").focus();
+  for (const code of ["KeyE", "KeyF", "KeyQ", "KeyR", "KeyM", "KeyN", "KeyI", "KeyB", "KeyG", "KeyT", "KeyW", "KeyA", "KeyS", "KeyD", "KeyX"]) {
+    await page.keyboard.press(code);
+  }
+  const afterKeys = await page.evaluate(({ fisherId, basketId }) => {
+    const r = (window as any).__uhs, s = r.engine.state;
+    const fisher = s.actors.find((a: any) => a.id === fisherId);
+    const basket = s.objects.find((o: any) => o.id === basketId);
+    return {
+      trust: fisher.trust,
+      terror: !!fisher.terror,
+      carried: basket?.carriedBy,
+      held: s.player.held,
+      pos: { ...s.player.pos },
+      anyModal: !!document.querySelector(".modal-backdrop"),
+      dialogueOpen: !!document.querySelector(".dialogue-floor"),
+    };
+  }, ids);
+  expect(afterKeys).toEqual({
+    trust: 1,
+    terror: false,
+    carried: undefined,
+    held: undefined,
+    pos: posAtCardOpen,
+    anyModal: false,
+    dialogueOpen: false,
+  });
+
+  // Space finishes the typewriter without jumping; WorkChoices arms and takes focus; Enter on Continue dismisses without leaking to Talk.
+  await page.keyboard.press("Space");
+  const choice = page.locator(".work-choices button").nth(2);
+  await expect(choice).toBeEnabled({ timeout: 10000 });
+  expect(await page.evaluate(() => ({ ...(window as any).__uhs.engine.state.player.pos }))).toEqual(posAtCardOpen);
+  expect(await page.evaluate(() => !!document.activeElement?.closest(".work-choices"))).toBe(true);
+  await choice.click();
+  await expect(page.locator(".work-outcome")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Continue" })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(floor).toBeHidden();
+  await expect(page.locator(".dialogue-floor")).toBeHidden();
+  const afterLesson = await page.evaluate(({ fisherId, basketId }) => {
+    const r = (window as any).__uhs, s = r.engine.state;
+    const fisher = s.actors.find((a: any) => a.id === fisherId);
+    const basket = s.objects.find((o: any) => o.id === basketId);
+    return { trust: fisher.trust, owes: !!fisher.owes, carried: basket?.carriedBy, runtimeHeld: r.held };
+  }, ids);
+  expect(afterLesson.trust).toBeGreaterThanOrEqual(4);
+  expect(afterLesson.owes).toBe(true);
+  expect(afterLesson.carried).toBeUndefined();
+  expect(afterLesson.runtimeHeld).toBe(false);
+
+  // 2. While DialogueModal is thinking (disabled input), WASD/Space/X/E/F/Q do not walk away, jump, or steal.
+  await page.evaluate(({ fisherId }) => {
+    const r = (window as any).__uhs, s = r.engine.state;
+    const fisher = s.actors.find((a: any) => a.id === fisherId);
+    fisher.pos = { ...s.player.pos, x: s.player.pos.x + 1 };
+    fisher.work = { ...fisher.pos };
+    s.player.direction = 1;
+    r.engine.allyCall = fisherId;
+    r.emit();
+  }, ids);
+  const dialogueFloor = page.locator(".dialogue-floor");
+  const input = page.getByRole("textbox", { name: "Your response" });
+  await expect(input).toBeVisible();
+  const dialogueFloorZ = await dialogueFloor.evaluate((el) => Number(getComputedStyle(el).zIndex));
+  await input.fill("Teach me?");
+  await input.press("Enter");
+  await expect(page.locator(".dialogue-thinking")).toBeVisible();
+  const posBefore = await page.evaluate(() => ({ ...(window as any).__uhs.engine.state.player.pos }));
+  await page.keyboard.down("KeyD");
+  await page.waitForTimeout(350);
+  await page.keyboard.up("KeyD");
+  for (const code of ["Space", "KeyX", "KeyE", "KeyF", "KeyQ"]) await page.keyboard.press(code);
+  const duringThinking = await page.evaluate(({ basketId }) => {
+    const s = (window as any).__uhs.engine.state;
+    return {
+      pos: { ...s.player.pos },
+      stolen: s.player.memories.includes(`property:${basketId}`),
+    };
+  }, ids);
+  expect(duringThinking).toEqual({ pos: posBefore, stolen: false });
+  resolveReply();
+  await expect(page.locator(".dialogue-thinking")).toBeHidden();
+
+  // 3a. Broken-arm blackout SetbackCard visibly supersedes DialogueModal (.dialogue-floor) with higher computed z-index;
+  // shortcuts while open and Enter dismissal transition do not leak to theft or Talk.
+  await page.evaluate(() => {
+    const r = (window as any).__uhs, e = r.engine;
+    e.setback = {
+      serial: (e.setback?.serial ?? 0) + 1,
+      kicker: "YOU WAKE",
+      title: "Carried home",
+      text: "Someone put you on the ground. You wake ten hours later. You have a broken arm.",
+      injury: "broken-arm",
+    };
+    r.emit();
+  });
+  const setback = page.locator(".collapse-notice");
+  await expect(setback).toBeVisible();
+  await expect(dialogueFloor).toBeHidden();
+  const setbackZ = await setback.evaluate((el) => Number(getComputedStyle(el).zIndex));
+  expect(setbackZ).toBeGreaterThan(dialogueFloorZ);
+  expect(setbackZ).toBeGreaterThan(plotFloorZ);
+  for (const code of ["KeyE", "KeyF", "KeyQ", "KeyD", "KeyX"]) await page.keyboard.press(code);
+  await page.keyboard.press("Enter");
+  await expect(setback).toBeHidden();
+  await expect(dialogueFloor).toBeHidden();
+  expect(await page.evaluate(({ basketId }) => (window as any).__uhs.engine.state.player.memories.includes(`property:${basketId}`), ids)).toBe(false);
+
+  // 3b. Broken-arm blackout SetbackCard also visibly supersedes an open PlotCard (.plot-floor) and closes cleanly on Escape.
+  await page.evaluate(({ fisherId }) => {
+    const r = (window as any).__uhs, e = r.engine, s = e.state;
+    const fisher = s.actors.find((a: any) => a.id === fisherId);
+    e.cards = [{ kind: "speech", title: "fisher", text: "Stay back from the landing.", speaker: fisher.id }];
+    r.emit();
+  }, ids);
+  await expect(plotFloor).toBeVisible();
+  await page.evaluate(() => {
+    const r = (window as any).__uhs, e = r.engine;
+    e.setback = {
+      serial: (e.setback?.serial ?? 0) + 1,
+      kicker: "YOU WAKE",
+      title: "Carried home",
+      text: "Someone put you on the ground. You wake ten hours later. You have a broken arm.",
+      injury: "broken-arm",
+    };
+    r.emit();
+  });
+  await expect(setback).toBeVisible();
+  await expect(plotFloor).toBeHidden();
+  await page.keyboard.press("Escape");
+  await expect(setback).toBeHidden();
+
+  // 4. Negative control: with modals closed, deliberate KeyE on owned baskets still executes Steal.
+  await page.evaluate(({ fisherId, basketId }) => {
+    const r = (window as any).__uhs, s = r.engine.state;
+    const fisher = s.actors.find((a: any) => a.id === fisherId);
+    const basket = s.objects.find((o: any) => o.id === basketId);
+    fisher.pos = { ...s.player.pos, x: s.player.pos.x + 1 };
+    basket.pos = { ...s.player.pos, y: s.player.pos.y + 1 };
+    r.emit();
+  }, ids);
+  await page.locator(".game-container").focus();
+  const trustBeforeSteal = await page.evaluate(({ fisherId }) => (window as any).__uhs.engine.state.actors.find((a: any) => a.id === fisherId).trust, ids);
+  await page.keyboard.press("KeyE");
+  const afterSteal = await page.evaluate(({ fisherId, basketId }) => {
+    const r = (window as any).__uhs, s = r.engine.state;
+    const fisher = s.actors.find((a: any) => a.id === fisherId);
+    return { trust: fisher.trust, stolen: s.player.memories.includes(`property:${basketId}`) };
+  }, ids);
+  expect(afterSteal.trust).toBe(trustBeforeSteal - 8);
+  expect(afterSteal.stolen).toBe(true);
+});
