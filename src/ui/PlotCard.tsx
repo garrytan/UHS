@@ -234,6 +234,7 @@ function WorkChoices({ choices, ready, leaving, panel, onPick, onLater }: { choi
   }, [armed, leaving, panel]);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
       const c = choices[Number(e.key) - 1];
       if (!armed || leaving || !c || c.unavailable || cardKeyBlocked(e.target, panel.current)) return;
       e.preventDefault();
@@ -405,20 +406,20 @@ export function plotColours(runtime: Runtime) {
   } as CSSProperties;
 }
 
-export function cardKeyBlocked(
-  target: EventTarget | null,
-  panel: HTMLElement | null,
-  doc: Document | undefined = typeof document !== "undefined" ? document : undefined,
-) {
+function cardKeyBlocked(target: EventTarget | null, panel: HTMLElement | null) {
   const el = target as { tagName?: string; isContentEditable?: boolean } | null;
   if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable))
     return true;
-  if (!panel || !doc) return false;
-  const modals = [...doc.querySelectorAll<HTMLElement>('[data-modal="true"]')];
+  if (!panel || typeof document === "undefined") return false;
+  const modals = [...document.querySelectorAll<HTMLElement>('[data-modal="true"]')];
   if (!modals.length) return false;
   const host = panel.closest<HTMLElement>('[data-modal="true"]') ?? panel;
-  const top = modals.at(-1);
-  return !!top && top !== host && !host.contains(top);
+  const zOf = (node: HTMLElement) => {
+    const z = Number(getComputedStyle(node).zIndex);
+    return Number.isFinite(z) ? z : 0;
+  };
+  const top = modals.reduce((best, cur) => (zOf(cur) >= zOf(best) ? cur : best));
+  return top !== host && !host.contains(top);
 }
 
 export function cardCloseGate(

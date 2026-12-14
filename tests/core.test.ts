@@ -893,16 +893,28 @@ describe("shared deterministic foundation", () => {
     expect(e.setback).toBeUndefined();
     delete brawler.terror;
 
-    // 2. Mid-shift collapse/setback aborts lesson rewards rather than crediting XP/debt/fish after blackout.
+    // 2. Mid-shift collapse/setback aborts ALL lesson rewards (no trust, grateful memory, XP, fatigue, debt, or fish)
+    // and advance() stops immediately on pendingCollapse instead of ticking 2.5h at 0 HP.
+    const trustBeforeShift = fisher.trust;
+    const skillsBeforeShift = { ...(p.skills ?? {}) };
+    const invBeforeShift = { ...p.inventory };
+    const memCountBeforeShift = fisher.memories.length;
+    let fatigueAfterAdvance = p.fatigue;
     const origAdvance = e.advance.bind(e);
     e.advance = (secs: number) => {
       origAdvance(secs);
+      fatigueAfterAdvance = p.fatigue;
       e.setback = { serial: (e.setback?.serial ?? 0) + 1, kicker: "YOU WAKE", title: "Carried home", text: "You have a broken arm.", injury: "broken-arm" };
     };
     e.lastChoice = undefined;
     expect(act(e, { type: "choose", card: `help:${ask.id}`, choice: 2 }).status).toBe("completed");
     expect(e.lastChoice).toBeUndefined();
     expect(fisher.owes).toBeUndefined();
+    expect(fisher.trust).toBe(trustBeforeShift);
+    expect(fisher.memories.slice(memCountBeforeShift).some((m) => m.includes("did what I asked"))).toBe(false);
+    expect(p.skills ?? {}).toEqual(skillsBeforeShift);
+    expect(p.fatigue).toBe(fatigueAfterAdvance);
+    expect(p.inventory).toEqual(invBeforeShift);
     e.advance = origAdvance;
 
     // 3. Ordinary fishing lesson completes safely when no fight is active, leaving baskets untouched.
@@ -926,6 +938,23 @@ describe("shared deterministic foundation", () => {
     expect(act(e, { type: "interact", target: basket.id, action: "pickup" }).status).toBe("completed");
     expect(fisher.trust).toBe(beforeSteal - 8);
     expect(p.memories).toContain(`property:${basket.id}`);
+
+    // 5. pendingCollapse exits advance() immediately and clears allyCall; becomeKin() clears predecessor setback & allyCall.
+    e.allyCall = fisher.id;
+    const clockBeforeCollapse = s.clock;
+    (e as unknown as { pendingCollapse?: { by: string; part: string } }).pendingCollapse = { by: brawler.name, part: "broken-arm" };
+    e.advance(9000);
+    expect(s.clock - clockBeforeCollapse).toBeLessThan(10 * 3600 + 60);
+    expect(e.allyCall).toBeUndefined();
+    expect(e.setback).toBeDefined();
+    const heir = e.heirs()[0];
+    if (heir) {
+      e.allyCall = fisher.id;
+      s.player.dead = "a beating";
+      expect(e.becomeKin(heir.id)).toBe(true);
+      expect(e.setback).toBeUndefined();
+      expect(e.allyCall).toBeUndefined();
+    }
   });
   it("threatNear pauses only for active same-space fighters within 10 tiles, leaving distant, expired, indoors, or frightened bystanders harmless to everyday talk and lessons", () => {
     const e = smallSession(settingFor(places.find((p) => p.id === "london")!, 1750), "threat-near-scope");

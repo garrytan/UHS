@@ -8122,6 +8122,7 @@ export class Engine {
       .join(" ");
     this.event(text);
     this.outUntil = this.state.clock + 3600;
+    this.allyCall = undefined;
     this.setback = {
       serial: (this.setback?.serial ?? 0) + 1,
       kicker: "YOU WAKE",
@@ -8261,6 +8262,7 @@ export class Engine {
       "Your strength gives out and the water closes over you. Hours later you wake on the shore, coughing up water, with nothing left in your hands.";
     this.event(text);
     this.outUntil = this.state.clock + 3600;
+    this.allyCall = undefined;
     this.setback = {
       serial: (this.setback?.serial ?? 0) + 1,
       kicker: "YOU WAKE",
@@ -17305,6 +17307,8 @@ export class Engine {
     if (s.economy) delete s.economy.work;
     s.goalDay = undefined;
     s.lifeAim = undefined;
+    this.setback = undefined;
+    this.allyCall = undefined;
     // A new life gets its own trouble once the old one is over.
     if (s.plot?.ended) {
       s.plot = undefined;
@@ -17337,6 +17341,8 @@ export class Engine {
     p.dead = cause;
     p.activity = "Dead";
     this.pendingCollapse = undefined;
+    this.setback = undefined;
+    this.allyCall = undefined;
     this.event(`You die${/^(mauled|gored|taken) /.test(cause) ? `, ${cause}` : /^(of|from|in) /.test(cause) ? ` ${cause}` : ` from ${cause}`}.`);
   }
   /** Someone dies of an illness: gone from the world, written into their
@@ -18533,9 +18539,11 @@ export class Engine {
     const skill = this.helpSkill(a), first = a.name.split(" ")[0];
     const won = !c.odds || this.rng(id) < oddsOf({ stat: c.stat, skill, odds: c.odds }, this.stats(), this.skillLevel(skill));
     const setbackBefore = this.setback?.serial;
-    this.grant(ask, a);
+    const askIndex = this.state.asks?.indexOf(ask) ?? -1;
+    if (askIndex >= 0) this.state.asks!.splice(askIndex, 1);
     this.advance(c.minutes * 60);
     if (p.dead || this.setback?.serial !== setbackBefore) return;
+    this.grant(ask, a);
     p.fatigue = Math.min(100, p.fatigue + c.fatigue);
     this.grantXp(skill, c.xp);
     const alive = !a.dead && this.state.actors.includes(a);
@@ -18592,7 +18600,8 @@ export class Engine {
     }
   }
   private grant(ask: Ask, a: Actor) {
-    this.state.asks!.splice(this.state.asks!.indexOf(ask), 1);
+    const i = this.state.asks?.indexOf(ask) ?? -1;
+    if (i >= 0) this.state.asks!.splice(i, 1);
     this.regard(a, 3, "warm");
     a.memories.push(`The player did what I asked: ${ask.what}`);
     hear(a, { act: "did a favour for", victim: a.id, tone: 4, at: this.state.clock, hops: 0 });
@@ -20350,7 +20359,7 @@ export class Engine {
       this.lightningExposure(elapsed, next - elapsed);
       this.hailExposure(next - elapsed);
       this.trainExposure(next - elapsed, next);
-      if (player.dead) break;
+      if (player.dead || this.pendingCollapse) break;
       player.hunger = Math.min(100, player.hunger + elapsed / 1800);
       const day = Math.floor(next / 86400);
       if (player.smoked !== day) {
@@ -20375,7 +20384,7 @@ export class Engine {
       if (next % 6 !== 0) continue;
       if (!this.state.introduced) this.introduce();
       if (next % 3600 === 0) this.healthStep(next);
-      if (player.dead) break;
+      if (player.dead || this.pendingCollapse) break;
       if (next % 60 === 0 && this.state.plot && (!this.state.plot.ended || this.state.plot.gathering?.props)) this.runPlot();
       if (this.held.length && !this.below) this.surface();
       if (this.state.asks?.length) this.helpStep();
@@ -20393,6 +20402,7 @@ export class Engine {
       this.brigadeStep();
       if (next % 60 === 0) this.thermalStep(next);
       this.brawl();
+      if (player.dead || this.pendingCollapse) break;
       this.sideWith(this.state.clock);
       this.watch();
       this.passersBy();

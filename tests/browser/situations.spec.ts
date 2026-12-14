@@ -606,7 +606,7 @@ test("walking indoors does not replay an earlier swing", async ({ page }) => {
 });
 
 test("Kochi fishing lesson causal chain (ask -> shortcut -> theft -> brawl -> blackout) stays isolated behind modals, stacks SetbackCard over PlotCard and DialogueModal, and preserves intentional theft", async ({ page }) => {
-  test.setTimeout(300000);
+  test.setTimeout(360000);
   let resolveReply!: () => void;
   const replyGate = new Promise<void>((resolve) => { resolveReply = resolve; });
   await page.route("**/api/dialogue", async (route) => {
@@ -691,12 +691,24 @@ test("Kochi fishing lesson causal chain (ask -> shortcut -> theft -> brawl -> bl
     dialogueOpen: false,
   });
 
-  // Space finishes the typewriter without jumping; WorkChoices arms and takes focus; Enter on Continue dismisses without leaking to Talk.
+  // Space finishes the typewriter without jumping; WorkChoices arms and takes focus.
+  // Modifier combos (Ctrl+1) must NOT commit WorkChoices #1 or open AudioLab; opening Notebook over a waiting PlotCard closes on Escape while runtime stays held.
   await page.keyboard.press("Space");
   const choice = page.locator(".work-choices button").nth(2);
   await expect(choice).toBeEnabled({ timeout: 10000 });
   expect(await page.evaluate(() => ({ ...(window as any).__uhs.engine.state.player.pos }))).toEqual(posAtCardOpen);
   expect(await page.evaluate(() => !!document.activeElement?.closest(".work-choices"))).toBe(true);
+  await page.keyboard.press("Control+Digit1");
+  await expect(page.locator(".work-outcome")).toBeHidden();
+  await expect(page.locator(".audio-lab")).toBeHidden();
+  await page.getByRole("button", { name: "Notebook" }).click();
+  await expect(page.locator(".modal-backdrop")).toBeVisible();
+  expect(await page.evaluate(() => (window as any).__uhs.held)).toBe(true);
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".modal-backdrop")).toBeHidden();
+  await expect(floor).toBeVisible();
+  await page.keyboard.press("Space");
+  await expect(choice).toBeEnabled({ timeout: 10000 });
   await choice.click();
   await expect(page.locator(".work-outcome")).toBeVisible();
   await expect(page.getByRole("button", { name: "Continue" })).toBeFocused();
@@ -793,6 +805,42 @@ test("Kochi fishing lesson causal chain (ask -> shortcut -> theft -> brawl -> bl
   });
   await expect(setback).toBeVisible();
   await expect(plotFloor).toBeHidden();
+  expect(await page.evaluate(() => ({
+    held: (window as any).__uhs.held,
+    headerInert: document.querySelector("header")?.hasAttribute("inert"),
+    mainInert: document.querySelector("main")?.hasAttribute("inert"),
+    fixed: getComputedStyle(document.querySelector(".collapse-notice")!).position === "fixed",
+  }))).toEqual({ held: true, headerInert: true, mainInert: true, fixed: true });
+  await page.keyboard.press("Escape");
+  await expect(setback).toBeHidden();
+
+  // 3c. INJURED SetbackCard swallows Escape/Enter/Space/Tab during its pre-ready lockout and holds ambient clock.
+  await page.evaluate(() => {
+    const r = (window as any).__uhs, e = r.engine;
+    e.setback = {
+      serial: (e.setback?.serial ?? 0) + 1,
+      kicker: "INJURED",
+      title: "Broken arm",
+      text: "Your arm snaps.",
+      injury: "broken-arm",
+    };
+    r.emit();
+  });
+  await expect(setback).toBeVisible();
+  const preReady = await page.evaluate(() => {
+    const prevented = ["Escape", "Enter", " ", "Tab"].map((key) => {
+      const ev = new KeyboardEvent("keydown", { key, cancelable: true, bubbles: true });
+      window.dispatchEvent(ev);
+      return ev.defaultPrevented;
+    });
+    return {
+      held: (window as any).__uhs.held,
+      prevented,
+      stillOpen: !!document.querySelector(".collapse-notice"),
+    };
+  });
+  expect(preReady).toEqual({ held: true, prevented: [true, true, true, true], stillOpen: true });
+  await expect(setback.getByRole("button", { name: "Carry on" })).toBeVisible({ timeout: 10000 });
   await page.keyboard.press("Escape");
   await expect(setback).toBeHidden();
 

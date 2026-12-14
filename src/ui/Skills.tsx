@@ -4,6 +4,7 @@ import { bodySummary, severity } from "../core/health";
 import { INJURY_SCENE_MS, injuryDef, type InjuryPart } from "../content/health/injuries";
 import { dangerSummary } from "../core/danger";
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   Axe,
   Bandage,
@@ -428,7 +429,7 @@ export function SetbackCard({
   }, [open, ready, setback]);
   if (!open || !setback) return null;
   const def = injuryDef(setback.injury);
-  return (
+  return createPortal(
     <div
       className={`collapse-notice${scene ? " injury-card" : ""}`}
       role="alertdialog"
@@ -453,6 +454,7 @@ export function SetbackCard({
           </button>
         )}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
