@@ -927,6 +927,67 @@ describe("shared deterministic foundation", () => {
     expect(fisher.trust).toBe(beforeSteal - 8);
     expect(p.memories).toContain(`property:${basket.id}`);
   });
+  it("threatNear pauses only for active same-space fighters within 10 tiles, leaving distant, expired, indoors, or frightened bystanders harmless to everyday talk and lessons", () => {
+    const e = smallSession(settingFor(places.find((p) => p.id === "london")!, 1750), "threat-near-scope");
+    const s = e.state, p = s.player;
+    const [fisher, bystander, errandTarget] = s.actors.filter((x) => x.kind === "human" && !x.dead && x.householdId !== p.householdId);
+    fisher.role = "Fisher";
+    fisher.trust = 1;
+    fisher.health = 100;
+    delete fisher.shuns;
+    fisher.pos = { ...fisher.work };
+    p.pos = { ...fisher.work, x: fisher.work.x + 1 };
+    errandTarget.pos = { ...p.pos, y: p.pos.y - 1 };
+    errandTarget.trust = 0;
+    errandTarget.health = 100;
+    delete errandTarget.shuns;
+    const step = () => (e as unknown as { helpStep(): void }).helpStep();
+
+    // Across-town fighter (>10 tiles), expired fighter, different-space fighter, and adjacent frightened non-fighter
+    // must NOT block everyday talking, errands, or cooperative lessons.
+    bystander.health = 100;
+    const cases: Array<{ pos: typeof p.pos; terror: typeof bystander.terror }> = [
+      { pos: { ...p.pos, x: p.pos.x + 15 }, terror: { fight: true, place: p.pos.space, until: s.clock + 600, cause: "anger" } },
+      { pos: { ...p.pos, x: p.pos.x + 1 }, terror: { fight: true, place: p.pos.space, until: s.clock - 1, cause: "anger" } },
+      { pos: { x: 2, y: 2, space: e.world.places[0].id }, terror: { fight: true, place: e.world.places[0].id, until: s.clock + 600, cause: "anger" } },
+      { pos: { ...p.pos, y: p.pos.y + 1 }, terror: { fight: false, place: p.pos.space, until: s.clock + 600, cause: "fright" } },
+    ];
+    for (const c of cases) {
+      fisher.pos = { ...fisher.work };
+      p.pos = { ...fisher.work, x: fisher.work.x + 1 };
+      errandTarget.pos = { ...p.pos, y: p.pos.y - 1 };
+      bystander.pos = { ...c.pos };
+      bystander.terror = c.terror ? { ...c.terror } : undefined;
+      const beforeXp = p.skills?.speech ?? 0;
+      const beforeClock = s.clock;
+      expect(act(e, { type: "interact", target: errandTarget.id, action: "talk" }).status).toBe("completed");
+      expect(s.clock).toBeGreaterThan(beforeClock);
+      expect(p.skills?.speech ?? 0).toBeGreaterThan(beforeXp);
+      fisher.pos = { ...fisher.work };
+      p.pos = { ...fisher.work, x: fisher.work.x + 1 };
+      bystander.pos = { ...c.pos };
+      bystander.terror = c.terror ? { ...c.terror } : undefined;
+      s.asks = [];
+      e.answerAsk(fisher, "accepted", { kind: "help", target: fisher.name, what: "fish with hand lines" });
+      e.cards = [];
+      step();
+      expect(e.cards[0]?.choose?.card).toBe(`help:${s.asks![0].id}`);
+    }
+
+    // Active fighter within 10 tiles in the same space pauses both speech gains and cooperative lessons.
+    bystander.pos = { ...p.pos, x: p.pos.x + 10 };
+    bystander.terror = { fight: true, place: p.pos.space, until: s.clock + 600, cause: "anger" };
+    const pausedXp = p.skills?.speech ?? 0;
+    const pausedClock = s.clock;
+    expect(act(e, { type: "interact", target: errandTarget.id, action: "talk" }).status).toBe("completed");
+    expect(s.clock).toBe(pausedClock);
+    expect(p.skills?.speech ?? 0).toBe(pausedXp);
+    s.asks = [];
+    e.answerAsk(fisher, "accepted", { kind: "help", target: fisher.name, what: "fish with hand lines" });
+    e.cards = [];
+    step();
+    expect(e.cards).toHaveLength(0);
+  });
   it("recovery credits a living bystander, not the person who put you down", () => {
     const e = createSession("roman", "rescuer");
     const s = e.state;
