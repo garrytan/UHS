@@ -3303,20 +3303,24 @@ export function App({ runtime, onReady, active = true }: { runtime: Runtime; wri
                 <p aria-live="polite">{visit.phase === "confirm" ? "They may get angry if you go in uninvited." :
                   visit.reply ?? "This is a private home. You haven’t been invited."}</p>
                 <div className="visit-actions">
-                  {visit.phase === "ask" && <button className="visit-ask" onClick={() => runtime.visitChoice(visit, "ask")}>
+                  {visit.phase === "ask" && <button key="ask" className="visit-ask" onClick={() => runtime.visitChoice(visit, "ask")}>
                     {runtime.engine.visitLabel(visit.door)} <small>30 sec</small>
                   </button>}
-                  {visit.phase === "reply" && visit.invited && <button className="visit-ask" onClick={() => runtime.visitChoice(visit, "enter")}>Enter</button>}
-                  {visit.phase === "reply" && visit.speaker && <button onClick={() => {
-                    const id = runtime.visitChoice(visit, "talk");
-                    if (id) openDialogue(id);
+                  {visit.phase === "reply" && visit.invited && <button key="enter" className="visit-ask" onClick={e => {
+                    if (e.detail < 2) runtime.visitChoice(visit, "enter");
+                  }}>Enter</button>}
+                  {visit.phase === "reply" && visit.speaker && <button key="talk" onClick={e => {
+                    if (e.detail < 2) {
+                      const id = runtime.visitChoice(visit, "talk");
+                      if (id) openDialogue(id);
+                    }
                   }}>Talk to {visit.speaker.name}</button>}
-                  {visit.phase === "confirm" && <button className="visit-risk" onClick={e => {
+                  {visit.phase === "confirm" && <button key="confirm" className="visit-risk" onClick={e => {
                     if (e.detail < 2) runtime.visitChoice(visit, "confirm");
                   }}>Go in anyway</button>}
-                  <button className="visit-leave" onClick={dismiss}>{visit.phase === "confirm" ? "Cancel" : "Leave"}</button>
+                  <button key="leave" className="visit-leave" onClick={dismiss}>{visit.phase === "confirm" ? "Cancel" : "Leave"}</button>
                   {visit.phase !== "confirm" && !visit.invited && visit.open &&
-                    <button className="visit-risk" onClick={() => runtime.visitChoice(visit, "risk")}>Go in uninvited</button>}
+                    <button key="risk" className="visit-risk" onClick={() => runtime.visitChoice(visit, "risk")}>Go in uninvited</button>}
                 </div>
               </>
             )}

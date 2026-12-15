@@ -58,16 +58,19 @@ export async function narratorTurn(
       error: "The narrator gave an unusable reply.",
     };
   }
+  const visit = () => runtime.visit;
+  if (visit() || runtime.engine !== engine) return { text: "", outcomes: [] };
   const outcomes: string[] = [],
     lines = [reply.narration.trim()];
   if (reply.command) {
     const r = runtime.command(reply.command);
-    if (runtime.visit) outcomes.push(`${runtime.visit.title}. Ask to enter first.`);
+    const opened = visit();
+    if (opened) outcomes.push(`${opened.title}. Ask to enter first.`);
     else if (r?.status === "rejected")
       outcomes.push(r.reason ?? "That was not possible.");
     else if (r) lines.push(...r.events.map((e) => e.text));
   }
-  if (!runtime.visit) {
+  if (!visit()) {
     if (reply.intents.length) {
       const { result, outcomes: got } = runtime.narrate(reply.intents);
       if (result?.status === "rejected") outcomes.push(result.reason ?? "");

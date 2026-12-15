@@ -215,7 +215,17 @@ describe("named life aim steps", () => {
     expect(r.notice).toBe("Climb down from the roof first.");
     delete p.perch;
 
+    p.drivingCart = { vehicle: "cart-1", haltedAt: e.state.clock } as never;
+    door.open = false;
+    r.setOff({ kind: "go", to: { x: 4, y: 4, space: home.id }, label: home.name });
+    r.tick();
+    expect(r.autopilot).toBeUndefined();
+    expect(r.visit).toBeUndefined();
+    expect(r.notice).toBe("Halt the cart and hand back the reins to step down.");
+    delete p.drivingCart;
+
     // Non-private household interiors keep the plain uninvited notice.
+    door.open = true;
     home.venueRoom = { venue: home.id, room: "back" };
     try {
       r.setOff({ kind: "go", to: { x: 4, y: 4, space: home.id }, label: home.name });

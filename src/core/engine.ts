@@ -12683,7 +12683,7 @@ export class Engine {
       if (object.broken) interact("close", "Close the door", false, "It hangs off its hinges");
       else if (object.open) interact("close", "Close the door");
       else if (verdict === "open") interact("open", "Open the door");
-      if (place && this.privateHome(place) && this.visitDoor({ type: "interact", action: "knock", target: object.id }, near))
+      if (place && this.privateHome(place) && this.visitDoor({ type: "interact", action: "knock", target: object.id }, true))
         interact("knock", this.visitLabel(object));
       else if (!object.open && verdict !== "open") interact("knock", "Knock and wait");
     }
@@ -13036,7 +13036,7 @@ export class Engine {
     if (p.riding && c.type === "interact" && (c.action === "enter" || c.action === "open" || c.action === "knock" || c.action === "climb" || c.action === "launch")) {
       return "Dismount first.";
     }
-    if (p.drivingCart && (c.type === "move" || c.type === "interact" && c.action === "enter"))
+    if (p.drivingCart && (c.type === "move" || c.type === "interact" && (c.action === "enter" || c.action === "open" || c.action === "knock")))
       return "Halt the cart and hand back the reins to step down.";
     if(c.type==="exchange"){
       const f=this.exchangeFloor();
@@ -16518,7 +16518,7 @@ export class Engine {
           const at = { ...p.pos }, end = this.state.clock + 10, door = this.doorOf(b.id), setbackBefore = this.setback?.serial;
           this.advance(10);
           if (this.state.clock !== end || p.dead || this.setback?.serial !== setbackBefore || this.state.player !== p ||
-            distance(p.pos, at) || this.state.encounter || (p.stocked ?? 0) > end || roofless(b) ||
+            distance(p.pos, at) || this.state.encounter || (p.stocked ?? 0) > end || roofless(b) || this.burningAt(0, 0, b.id) ||
             this.doorOf(b.id) !== door || (door && (!door.open || !this.visible(door.pos))) ||
             (this.privateHome(b) && (!door?.open || (!c.uninvited && !this.invited(b, end + step))))) break;
           const room = this.interiorOf(b.id);
@@ -16583,7 +16583,7 @@ export class Engine {
         const knock = !wasOpen && this.visitLabel(o) === "Knock and ask";
         this.advance(30);
         if (this.state.clock !== end || p.dead || this.setback?.serial !== setbackBefore || this.state.player !== p || distance(p.pos, at) ||
-          this.state.encounter || (p.stocked ?? 0) > end || roofless(place) ||
+          this.state.encounter || (p.stocked ?? 0) > end || roofless(place) || this.burningAt(0, 0, place.id) ||
           this.doorOf(place.id) !== o || o.open !== wasOpen || !this.visible(o.pos)) break;
         if (knock) o.knocked = end;
         const reply = (text: string) => this.event(this.doorReply = text, "social");

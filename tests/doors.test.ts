@@ -345,15 +345,20 @@ describe("private visits", () => {
     expect(visitGreeting(start.setting, owner, "visit-0", true)).toBe("Ask to enter");
   });
 
-  it("preserves near-arrival actions when inspecting a private home from across the street", () => {
+  it("preserves near-arrival actions and focus approach on open and shut private doors from across the street", () => {
     const { e, b, door, from } = doorstep();
     e.state.player.pos = { x: from.x, y: from.y + 4, space: "outside" };
     const hasAction = (id: string, near: boolean, action: string) =>
       e.inspect(id, near)!.affordances.find(a => a.command.type === "interact" && a.command.action === action);
     expect(hasAction(b.id, false, "enter")?.enabled).toBe(false);
     expect(hasAction(b.id, true, "enter")?.enabled).toBe(true);
-    expect(hasAction(door.id, false, "knock")).toBeUndefined();
-    expect(hasAction(door.id, true, "knock")?.enabled).toBe(true);
+    expect(hasAction(door.id, false, "knock")).toMatchObject({ enabled: false, label: e.visitLabel(door) });
+    expect(hasAction(door.id, true, "knock")).toMatchObject({ enabled: true, label: e.visitLabel(door) });
+    expect(e.focus(door.id)!.affordances.find(a => a.command.type === "interact" && a.command.action === "knock"))
+      .toMatchObject({ enabled: true, approach: true, label: e.visitLabel(door) });
+    door.open = false;
+    expect(e.focus(door.id)!.affordances.find(a => a.command.type === "interact" && a.command.action === "knock"))
+      .toMatchObject({ enabled: true, approach: true, label: e.visitLabel(door) });
   });
 
   it("ignores blocked diagonal corners, carts, ploughs, stocks, fire and shove-expired permission", () => {
@@ -412,6 +417,16 @@ describe("private visits", () => {
     for (const c of [enter, ask, openCmd]) {
       expect(act(e, c)).toMatchObject({ status: "rejected", reason: "Climb down from the wall first.", elapsedSeconds: 0 });
     }
+    delete e.state.player.perch;
+
+    door.open = false;
+    e.state.player.drivingCart = { vehicle: "cart-1", haltedAt: e.state.clock } as never;
+    expect(e.visitDoor(enter)).toBeUndefined();
+    expect(e.visitDoor(ask)).toBeUndefined();
+    for (const c of [enter, ask, openCmd]) {
+      expect(act(e, c)).toMatchObject({ status: "rejected", reason: "Halt the cart and hand back the reins to step down.", elapsedSeconds: 0 });
+    }
+    delete e.state.player.drivingCart;
     expect(e.state.clock).toBe(clock);
     expect(e.state.player.pos).toEqual(from);
   });
@@ -502,6 +517,197 @@ describe("private visits", () => {
       r.loadReplay({ manifest: e.state.manifest, commands: [] });
       expect(r.visit).toBeUndefined();
     } finally { r.dispose(); }
+  });
+
+  it("aborts enter and knock on mid-action fire without ever marking visit invited", () => {
+    const { e, b, owner, enter, from } = doorstep();
+    const orig = e.advance.bind(e);
+    vi.spyOn(e, "advance").mockImplementationOnce((sec) => {
+      orig(sec);
+      e.state.fires = [{ x: 1, y: 1, place: b.id, until: e.state.clock + 120 }];
+    });
+    act(e, { ...enter, uninvited: true });
+    expect(e.state.player.pos).toEqual(from);
+    e.state.fires = [];
+
+    const r = new Runtime(e, { cacheTerrain: false });
+    r.ambientRate = 0;
+    try {
+      r.command(enter);
+      vi.spyOn(e, "advance").mockImplementationOnce((sec) => {
+        orig(sec);
+        e.state.fires = [{ x: 1, y: 1, place: b.id, until: e.state.clock + 120 }];
+        owner.pos = { x: 0, y: 0, space: "outside" };
+      });
+      r.visitChoice(r.visit!, "ask");
+      expect(r.visit).toBeUndefined();
+      expect(e.state.permissions[b.owner]).toBeUndefined();
+    } finally { e.state.fires = []; r.dispose(); }
+  });
+
+  it("covers the full visitChoice phase × action matrix, stale invalidation, and neutral/shunned knocks", async () => {
+    // Disallowed cells in ask phase
+    {
+      const { e, enter, from } = doorstep();
+      const r = new Runtime(e, { cacheTerrain: false });
+      try {
+        r.command(enter);
+        r.visitChoice(r.visit!, "enter");
+        expect(r.visit).toBeUndefined();
+        expect(e.state.player.pos).toEqual(from);
+
+        r.command(enter);
+        r.visitChoice(r.visit!, "confirm");
+        expect(r.visit).toBeUndefined();
+        expect(e.state.player.pos).toEqual(from);
+
+        r.command(enter);
+        expect(r.visitChoice(r.visit!, "talk")).toBeUndefined();
+        expect(r.visit).toBeUndefined();
+      } finally { r.dispose(); }
+    }
+
+    // Disallowed cells in confirm phase (including reply -> risk -> talk)
+    {
+      const { e, owner, enter, from } = doorstep();
+      owner.trust = 0;
+      const r = new Runtime(e, { cacheTerrain: false });
+      try {
+        r.command(enter);
+        r.visitChoice(r.visit!, "ask");
+        expect(r.visit).toMatchObject({ phase: "reply", invited: false, speaker: owner });
+        r.visitChoice(r.visit!, "risk");
+        expect(r.visit?.phase).toBe("confirm");
+        expect(r.visit?.speaker).toBeUndefined();
+        expect(r.visitChoice(r.visit!, "talk")).toBeUndefined();
+        expect(r.visit).toBeUndefined();
+
+        const before = e.state.clock;
+        r.command(enter);
+        r.visitChoice(r.visit!, "risk");
+        r.visitChoice(r.visit!, "ask");
+        expect(r.visit).toBeUndefined();
+        expect(e.state.clock).toBe(before);
+
+        r.command(enter);
+        r.visitChoice(r.visit!, "risk");
+        r.visitChoice(r.visit!, "enter");
+        expect(r.visit).toBeUndefined();
+        expect(e.state.player.pos).toEqual(from);
+
+        r.command(enter);
+        r.visitChoice(r.visit!, "risk");
+        r.visitChoice(r.visit!, "risk");
+        expect(r.visit?.phase).toBe("confirm");
+        expect(e.state.player.pos).toEqual(from);
+      } finally { r.dispose(); }
+    }
+
+    // Reply phase cells (reply × talk, reply × risk, reply × ask, reply × confirm, stale permission expiry)
+    {
+      const { e, b, owner, enter, from } = doorstep();
+      owner.trust = 0;
+      const r = new Runtime(e, { cacheTerrain: false });
+      try {
+        r.command(enter);
+        r.visitChoice(r.visit!, "ask");
+        expect(e.doorReply).toBeUndefined();
+        expect(r.visit).toMatchObject({ phase: "reply", invited: false, speaker: owner });
+        expect(r.visit?.reply).toContain("What do you need?");
+        expect(r.visitChoice(r.visit!, "talk")).toBe(owner.id);
+        expect(r.visit).toBeUndefined();
+        expect(e.state.player.pos).toEqual(from);
+        expect(e.state.permissions[b.owner]).toBeUndefined();
+
+        // Refused reply -> risk moves to confirm; reply -> confirm clears without entry
+        owner.pos = { x: 4, y: 4, space: b.id };
+        owner.trust = -1;
+        r.command(enter);
+        r.visitChoice(r.visit!, "ask");
+        expect(r.visit).toMatchObject({ phase: "reply", invited: false, open: true });
+        r.visitChoice(r.visit!, "risk");
+        expect(r.visit?.phase).toBe("confirm");
+        r.visitChoice(r.visit!, "leave");
+
+        r.command(enter);
+        r.visitChoice(r.visit!, "ask");
+        r.visitChoice(r.visit!, "confirm");
+        expect(r.visit).toBeUndefined();
+        expect(e.state.player.pos).toEqual(from);
+
+        // Invited reply: reply × ask ignores without re-knocking; expired permission invalidates reply × enter
+        owner.trust = 1;
+        r.command(enter);
+        r.visitChoice(r.visit!, "ask");
+        const afterAsk = e.state.clock;
+        r.visitChoice(r.visit!, "ask");
+        expect(r.visit).toBeUndefined();
+        expect(e.state.clock).toBe(afterAsk);
+
+        e.state.permissions[b.owner] = 0;
+        owner.pos = { x: 4, y: 4, space: b.id };
+        r.command(enter);
+        r.visitChoice(r.visit!, "ask");
+        expect(r.visit?.invited).toBe(true);
+        e.state.permissions[b.owner] = e.state.clock;
+        r.visitChoice(r.visit!, "enter");
+        expect(r.visit).toBeUndefined();
+        expect(e.state.player.pos).toEqual(from);
+
+        // Revision change / displacement / encounter stale guards
+        r.command(enter);
+        e.state.revision += 1;
+        r.visitChoice(r.visit!, "risk");
+        expect(r.visit).toBeUndefined();
+
+        r.command(enter);
+        e.state.player.pos = { ...from, x: from.x + 2 };
+        r.visitChoice(r.visit!, "risk");
+        expect(r.visit).toBeUndefined();
+        e.state.player.pos = { ...from };
+
+        r.command(enter);
+        e.state.encounter = { card: "road" } as never;
+        r.visitChoice(r.visit!, "risk");
+        expect(r.visit).toBeUndefined();
+        delete e.state.encounter;
+      } finally { r.dispose(); }
+    }
+
+    // Shunned resident turns away an otherwise-welcome (trust = 1) caller
+    {
+      const { e, b, owner, ask } = doorstep();
+      owner.trust = 1;
+      owner.shuns = e.state.clock + 600;
+      act(e, ask);
+      expect(e.doorReply).toContain("Please go away.");
+      expect(e.state.permissions[b.owner]).toBeUndefined();
+    }
+
+    // In-flight say() resolving while runtime.visit is open does not arm autopilot or pollute narration
+    {
+      const { e, enter, from } = doorstep();
+      const r = new Runtime(e, { cacheTerrain: false });
+      let finish!: (res: Response) => void;
+      r.modelFetch = () => new Promise(res => { finish = res; });
+      try {
+        const pending = r.say("rest a moment");
+        r.command(enter);
+        expect(r.visit).toBeDefined();
+        expect(r.walkTo({ x: from.x + 1, y: from.y })).toBe(false);
+        r.setOff({ kind: "roam", run: false });
+        expect(r.running).toBe(false);
+        const beforeLog = e.state.narration?.length ?? 0;
+        finish(new Response(JSON.stringify({
+          text: JSON.stringify({ narration: "You pause to catch your breath.", intents: [], command: { type: "wait", seconds: 10 } }),
+        }), { status: 200 }));
+        const turn = await pending;
+        expect(turn.outcomes.join(" ")).not.toContain("Ask to enter first.");
+        expect(e.state.narration?.length ?? 0).toBe(beforeLog);
+        r.visitChoice(r.visit!, "leave");
+        expect(r.running).toBe(false);
+      } finally { r.dispose(); }
+    }
   });
 });
 

@@ -363,6 +363,16 @@ it("blocks uninvited narrator commands and clears private-visit prompts in Agent
     expect(a.runtime.visit).toBeUndefined();
     const after = await a.call("act", { command: { type: "wait", seconds: 60 } });
     expect(after).toMatch(/^COMPLETED/);
+
+    // Agent.drive() also intercepts private doorsteps during an errand without wedging visit.
+    const host = e.state.actors.find((x) => x.id === home.owner)!;
+    host.pos = { x: 4, y: 4, space: home.id };
+    host.offRoutine = true;
+    const driveRes = await a.call("errand", { kind: "seek", target: host.id });
+    expect(driveRes).toMatch(/^INTERRUPTED/);
+    expect(driveRes).toContain("Ask to enter first.");
+    expect(e.state.player.pos.space).toBe("outside");
+    expect(a.runtime.visit).toBeUndefined();
   } finally { a.runtime.dispose(); }
 });
 

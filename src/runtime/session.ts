@@ -1354,6 +1354,8 @@ export class Runtime {
    * answered here instead, from the loaded world: no model call, the same
    * answer every time, and the player walks off at once. */
   async say(input: string): Promise<Turn> {
+    if (this.visit) return { text: "", outcomes: [] };
+    const engine = this.engine;
     const terms = parseFind(input);
     const plan = parsePlan(input, this.engine);
     let turn: Turn;
@@ -1369,6 +1371,7 @@ export class Runtime {
       }
       const animal = terms && namedAnimal(terms);
       const routed = plan || found || animal ? undefined : await routePlan(this.engine, input, this.modelFetch);
+      if (this.visit || this.engine !== engine) return { text: "", outcomes: [] };
       if (plan ?? routed) turn = this.startPlan(input, (plan ?? routed)!);
       else if (found && !(animal && /\b(my|our)\b/i.test(input) && this.leftBehind(animal))) turn = this.walkToFound(input, found);
       else if (animal) turn = this.noneFound(input, animal);
@@ -1432,7 +1435,7 @@ export class Runtime {
     return card.choose?.card === "offer" ? !!this.offer : this.engine.canShowCard(card);
   }
   setOff(plan: Plan) {
-    if (this.workInProgress) return;
+    if (this.workInProgress || this.visit) return;
     this.flushAmbient();
     this.stop(false);
     this.autopilot = new Autopilot(plan, this.engine);
@@ -1602,10 +1605,10 @@ export class Runtime {
       this.emit(false);
       return;
     }
-    if (choice === "risk" && door.open && !shown.invited) this.visit = { ...shown, phase: "confirm" };
+    if (choice === "risk" && door.open && !shown.invited) this.visit = { ...shown, phase: "confirm", reply: undefined, speaker: undefined };
     if (choice === "confirm" && phase === "confirm" && door.open) this.command({ ...enter, uninvited: true });
     if (choice === "enter" && shown.invited) this.command(enter);
-    if (choice === "talk" && speaker && !e.validate({ type: "interact", action: "talk", target: speaker.id })) {
+    if (choice === "talk" && phase === "reply" && speaker && !e.validate({ type: "interact", action: "talk", target: speaker.id })) {
       this.emit(false);
       return speaker.id;
     }
@@ -1614,7 +1617,7 @@ export class Runtime {
       if (result?.status === "completed" && e.doorReply) {
         const actor = s.actors.find(a => a.id === e.doorAnswer);
         this.visit = { ...shown, phase: "reply", revision: s.revision, open: !!door.open,
-          reply: e.doorReply, invited: !!door.open && !e.visitDoor(enter),
+          reply: e.doorReply, invited: !!door.open && !e.visitDoor(enter) && e.doorVerdict(place, "player") === "open",
           speaker: actor && !e.validate({ type: "interact", action: "talk", target: actor.id }) ? actor : undefined };
       }
       e.doorAnswer = e.doorReply = undefined;
@@ -3169,10 +3172,12 @@ export class Runtime {
     return status === "found";
   }
   walkTo(target: Point) {
+    if (this.visit) return false;
     this.stop(false);
     return this.acceptWalk(finishSteps(this.walkPath(this.engine.state.player.pos, target, true)));
   }
   tapToWalk(target: Point) {
+    if (this.visit) return;
     this.stop(false);
     this.startTapSearch(target, false);
   }
@@ -3206,6 +3211,7 @@ export class Runtime {
   /** Walks up to a thing. With `arrive`, does it there: the focus panel's
    * actions that only need the player nearer. */
   approach(id: string, arrive?: () => void) {
+    if (this.visit) return;
     this.flushAmbient();
     const target = this.engine.inspect(id);
     if (!target) return;
