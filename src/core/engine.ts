@@ -12875,6 +12875,7 @@ export class Engine {
   }
   private *actionSteps(request: CommandRequest): Generator<void, CommandResult> {
     this.lastRoomSound = undefined;
+    this.doorAnswer = this.doorReply = undefined;
     // A bad leg turns a run into a walk rather than refusing it, so autopilot keeps going.
     const c = request.command;
     if (c.type === "move" && c.run && !this.state.player.riding && !this.gait().run) request = { ...request, command: { ...c, run: false } };

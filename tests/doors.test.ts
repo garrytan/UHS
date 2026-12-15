@@ -1039,4 +1039,22 @@ describe("R120 failing-first reproducers for garrytan/UHS#15 (78cfabf)", () => {
     act(e, { type: "move", dx: door.pos.x - from.x, dy: door.pos.y - from.y });
     expect(e.state.player.pos.space).toBe("outside");
   });
+
+  it("clears doorAnswer and doorReply on subsequent non-knock commands (red-team#1)", () => {
+    const e = createSession("roman", "repro-door-answer-stale");
+    const b = e.world.places.find(p => p.access === "household" && e.doorOf(p.id))!;
+    const resident = e.state.actors.find(a => a.id === b.owner)!;
+    resident.pos = { x: 4, y: 4, space: b.id };
+    resident.trust = 2;
+    e.state.clock = Math.floor(e.state.clock / 86400) * 86400 + 10 * 3600;
+    const door = e.doorOf(b.id)!;
+    door.open = false;
+    e.state.player.pos = { ...doorApproach(b), space: "outside" };
+    act(e, { type: "interact", target: door.id, action: "knock" });
+    expect(e.doorAnswer).toBe(resident.id);
+    expect(e.doorReply).toBeTruthy();
+    act(e, { type: "wait", seconds: 10 });
+    expect(e.doorAnswer).toBeUndefined();
+    expect(e.doorReply).toBeUndefined();
+  });
 });

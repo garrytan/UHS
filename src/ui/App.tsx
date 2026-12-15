@@ -740,7 +740,12 @@ export function App({ runtime, onReady, active = true }: { runtime: Runtime; wri
     // Where to is the map's question: it plans the journey by rail.
     if (verb?.kind === "board") setModal("map");
     if (verb?.kind === "lift") setModal("lift");
-    const answered = !runtime.visit ? runtime.engine.doorAnswer : undefined;
+    const answered =
+      verb?.command?.type === "interact" &&
+      verb.command.action === "knock" &&
+      !runtime.visit
+        ? runtime.engine.doorAnswer
+        : undefined;
     if (answered) {
       runtime.engine.doorAnswer = runtime.engine.doorReply = undefined;
       openDialogue(answered);
@@ -1667,7 +1672,10 @@ export function App({ runtime, onReady, active = true }: { runtime: Runtime; wri
       runtime.startFollow(c.target);
     else {
       runtime.command(c);
-      const answered = !runtime.visit ? runtime.engine.doorAnswer : undefined;
+      const answered =
+        c.type === "interact" && c.action === "knock" && !runtime.visit
+          ? runtime.engine.doorAnswer
+          : undefined;
       if (answered) {
         runtime.engine.doorAnswer = runtime.engine.doorReply = undefined;
         openDialogue(answered);
