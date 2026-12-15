@@ -8104,8 +8104,10 @@ export class Engine {
       p.health = rescuer ? 35 : 20;
       for (const actor of this.state.actors) if (actor.terror) { delete actor.terror; actor.offRoutine = false; }
     }
+    this.pendingComputer = undefined;
+    this.pendingInstrument = undefined;
     this.advance((rescuer ? 10 : 5) * 3600);
-    if (this.state.manifest.survival && p.dead) return;
+    if (p.dead) return;
     p.activity = "Exploring";
     if (!this.state.manifest.survival) p.health = rescuer ? 35 : 20;
     p.hunger = Math.min(100, p.hunger + 15);
@@ -8254,8 +8256,10 @@ export class Engine {
     delete p.swum;
     p.activity = "Resting";
     this.outUntil = Infinity;
+    this.pendingComputer = undefined;
+    this.pendingInstrument = undefined;
     this.advance(6 * 3600);
-    if (this.state.manifest.survival && p.dead) return;
+    if (p.dead) return;
     p.activity = "Exploring";
     p.health = Math.min(p.health ?? 100, 30);
     p.hunger = Math.min(100, p.hunger + 15);
@@ -17311,6 +17315,8 @@ export class Engine {
     this.outUntil = -Infinity;
     this.setback = undefined;
     this.allyCall = undefined;
+    this.pendingComputer = undefined;
+    this.pendingInstrument = undefined;
     // A new life gets its own trouble once the old one is over.
     if (s.plot?.ended) {
       s.plot = undefined;
@@ -17346,6 +17352,8 @@ export class Engine {
     this.pendingCollapse = undefined;
     this.setback = undefined;
     this.allyCall = undefined;
+    this.pendingComputer = undefined;
+    this.pendingInstrument = undefined;
     this.event(`You die${/^(mauled|gored|taken) /.test(cause) ? `, ${cause}` : /^(of|from|in) /.test(cause) ? ` ${cause}` : ` from ${cause}`}.`);
   }
   /** Someone dies of an illness: gone from the world, written into their
@@ -18546,11 +18554,12 @@ export class Engine {
     if (askIndex >= 0) this.state.asks!.splice(askIndex, 1);
     this.advance(c.minutes * 60);
     if (p.dead || this.setback?.serial !== setbackBefore) return;
-    this.grant(ask, a);
+    const alive = !a.dead && this.state.actors.includes(a);
+    const completed = alive && this.canWorkTogether(a);
+    if (!alive || completed) this.grant(ask, a);
     p.fatigue = Math.min(100, p.fatigue + c.fatigue);
     this.grantXp(skill, c.xp);
-    const alive = !a.dead && this.state.actors.includes(a);
-    if (alive) a.owes = true;
+    if (completed) a.owes = true;
     const helped = (p.helped ??= {});
     helped[skill] = (helped[skill] ?? 0) + 1;
     let taught = helped[skill] === 3 && !p.taught?.includes(skill);
@@ -18559,13 +18568,13 @@ export class Engine {
       (p.taught ??= []).push(skill);
       taught = !before && this.pendingPicks().some((x) => x.skill === skill);
     }
-    const bonus = alive && won && c.bonus ? c.bonus : 0;
+    const bonus = completed && won && c.bonus ? c.bonus : 0;
     if (bonus) this.regard(a, bonus, "warm");
     // A share of what the work makes, where it makes something you can carry.
     const kit = livelihoodOf(this.world.pack, a);
-    const share = alive ? kit && processFor(kit, this.world.pack.setting?.economyRevision)?.makes.find((m) => this.item(m)) : undefined;
+    const share = completed ? kit && processFor(kit, this.world.pack.setting?.economyRevision)?.makes.find((m) => this.item(m)) : undefined;
     if (share) p.inventory[share] = (p.inventory[share] ?? 0) + 1;
-    const line = !alive ? "The work ends before it is done." : (won ? c.line : c.lost!).replaceAll("{name}", first) +
+    const line = !completed ? "The work ends before it is done." : (won ? c.line : c.lost!).replaceAll("{name}", first) +
       (share ? ` ${first} sends you off with some ${this.item(share)!.name.toLowerCase()}.` : "");
     this.event(line);
     if (taught) this.event(`You have worked beside people at this enough to choose a ${skill} technique of your own.`);
@@ -18573,7 +18582,7 @@ export class Engine {
       card: id, line, won: c.odds ? won : undefined,
       changes: [
         { kind: "time", delta: c.minutes },
-        ...(alive ? [{ kind: "regard" as const, delta: 3 + bonus, who: first }] : []),
+        ...(completed ? [{ kind: "regard" as const, delta: 3 + bonus, who: first }] : []),
       ],
     };
   }

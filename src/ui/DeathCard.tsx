@@ -126,10 +126,13 @@ export function DeathCard({ runtime, onClose }: { runtime: Runtime; onClose: () 
         return;
       }
       if (e.metaKey || e.ctrlKey || e.altKey) return;
-      if (stage !== "card" && !e.repeat && (e.key === "Enter" || e.key === " " || e.key === "Escape")) {
+      if (stage !== "card" && (e.key === "Enter" || e.key === " " || e.key === "Escape")) {
         e.preventDefault();
         e.stopPropagation();
-        skip();
+        if (!e.repeat) skip();
+      } else if (stage === "card" && e.repeat && (e.key === "Enter" || e.key === " ")) {
+        e.preventDefault();
+        e.stopPropagation();
       }
     };
     window.addEventListener("keydown", key, true);

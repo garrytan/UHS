@@ -684,7 +684,7 @@ test("fishing lesson -> dialogue -> mobile keyboard -> dismiss keyboard -> close
   await expect(lessonFloor).toBeVisible({ timeout: 15000 });
   await expect(page.locator(".touch-controls")).toBeHidden();
   await expect(lessonFloor.locator(".work-choices button").first()).toBeEnabled({ timeout: 10000 });
-  expect(await page.evaluate(() => !!document.activeElement?.closest(".work-choices"))).toBe(true);
+  await expect.poll(() => page.evaluate(() => !!document.activeElement?.closest(".work-choices"))).toBe(true);
   const clockAtLessonOpen = await page.evaluate(() => (window as any).__uhs.engine.state.clock);
   const posAtLessonOpen = await page.evaluate(() => ({ ...(window as any).__uhs.engine.state.player.pos }));
   await page.locator(".game-container").focus();
@@ -749,9 +749,13 @@ test("fishing lesson -> dialogue -> mobile keyboard -> dismiss keyboard -> close
   await expect(input).toHaveAttribute("aria-busy", "true");
   await expect(input).not.toHaveAttribute("data-walkable", "");
   expect(turnRequests).toBe(1);
-  for (const code of ["KeyE", "KeyF", "KeyQ", "KeyD", "Space", "KeyX"]) {
+  // Blur input while thinking so WorldScene.dialogueThinking() is exercised directly on mobile too, then refocus.
+  await page.locator(".game-container").focus();
+  await expect(input).not.toBeFocused();
+  for (const code of ["KeyE", "KeyF", "KeyQ", "KeyD", "ArrowRight", "Space", "KeyX"]) {
     await page.keyboard.press(code);
   }
+  await input.focus();
   await page.waitForTimeout(300);
   expect(await page.evaluate(({ basketId }) => {
     const r = (window as any).__uhs, s = r.engine.state;

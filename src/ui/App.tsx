@@ -826,9 +826,6 @@ export function App({ runtime, onReady, active = true }: { runtime: Runtime; wri
       if (phone) setSidebar(false);
     } else showStep();
   };
-  // A card waits under anything opened over the world, rather than sitting on top of it.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  const fishingStarted = useMemo(() => runtime.fishing && (fishingTest.current ?? fishingStart(runtime)), [runtime.fishing]);
   const nonDialogueCovered = runtime.workInProgress || !!runtime.fishing || !!instrument || !!computer || !!runtime.engine.pendingComputer || (!!modal && modal !== "dialogue") || !!task || !!sky || audioOpen || characterOpen || portraitOpen || bedtimeOpen || inspectingOpen || !!making || gamingOpen || !!device || !!p.dead || setbackOpen;
   const covered = nonDialogueCovered || modal === "dialogue";
   useEffect(() => {
@@ -843,6 +840,8 @@ export function App({ runtime, onReady, active = true }: { runtime: Runtime; wri
       skyTimer.current = undefined;
     }
     if (p.dead) setSetbackAck({ engine: runtime.engine, serial: runtime.engine.setback?.serial ?? 0 });
+    runtime.engine.pendingComputer = undefined;
+    runtime.engine.pendingInstrument = undefined;
     setModal((m) => (m === "world" ? m : null));
     setDialogueActorId(null);
     setCard(undefined);
@@ -926,22 +925,25 @@ export function App({ runtime, onReady, active = true }: { runtime: Runtime; wri
       return "framed";
     }
   });
+  // A card waits under anything opened over the world, rather than sitting on top of it.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const fishingStarted = useMemo(() => runtime.fishing && (fishingTest.current ?? fishingStart(runtime)), [runtime.fishing]);
   arrivalBlocked.current = covered || !!card;
   useEffect(() => {
     const next = runtime.engine.pendingInstrument;
-    if (!next) return;
+    if (!next || setbackOpen || p.dead) return;
     runtime.engine.pendingInstrument = undefined;
     runtime.stop();
     setInstrument(next);
-  }, [runtime, obs.revision]);
+  }, [runtime, obs.revision, setbackOpen, p.dead]);
   useEffect(() => {
     const site = runtime.engine.pendingComputer, at = runtime.engine.world.pack.setting;
     // Not over the arrival screen: a day that opens at the desk waits until the player has entered.
-    if (!site || !active) return;
+    if (!site || !active || setbackOpen || p.dead) return;
     runtime.engine.pendingComputer = undefined;
     runtime.stop();
     setComputer(computerModel(site, { lon: at?.lon ?? 0, lat: at?.lat ?? 0, year: at?.year ?? 2000 }));
-  }, [runtime, obs.revision, active]);
+  }, [runtime, obs.revision, active, setbackOpen, p.dead]);
   useEffect(() => {
     if (card || covered) return;
     const engine = runtime.engine;
@@ -1162,7 +1164,7 @@ export function App({ runtime, onReady, active = true }: { runtime: Runtime; wri
   };
   overlayRef.current = {
     blocked: covered || !!card || setbackOpen || !!p.dead,
-    ownEscape: !!(setbackOpen || p.dead || (card && !covered) || inspectingOpen || making || gamingOpen || device || computer || instrument || sky || task || bedtimeOpen || runtime.fishing),
+    ownEscape: !!(setbackOpen || p.dead || modal === "evening" || (card && !covered) || inspectingOpen || making || gamingOpen || device || computer || instrument || sky || task || bedtimeOpen || runtime.fishing),
     critical: !!(setbackOpen || p.dead),
   };
   useEffect(() => {

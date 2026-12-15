@@ -916,16 +916,72 @@ describe("shared deterministic foundation", () => {
     expect(p.inventory).toEqual(invBeforeShift);
     e.advance = origAdvance;
 
-    // 3. Ordinary fishing lesson completes safely when no fight is active, leaving baskets untouched.
+    // 2b. Mid-shift player death aborts rewards, and mid-shift NPC hostility skips grant/owes/share without clearing terror.
+    e.setback = undefined;
+    fisher.pos = { ...fisher.work };
+    p.pos = { ...fisher.work, x: fisher.work.x + 1 };
+    e.answerAsk(fisher, "accepted", { kind: "help", target: fisher.name, what: "fish with hand lines" });
+    const hostileAsk = s.asks![0];
+    e.cards = [];
+    step();
+    const trustBeforeHostile = fisher.trust;
+    const memBeforeHostile = fisher.memories.length;
+    e.advance = (secs: number) => {
+      origAdvance(secs);
+      fisher.terror = { fight: true, place: p.pos.space, until: s.clock + 600, strikeAfter: s.clock + 60, cause: "anger" };
+    };
+    e.lastChoice = undefined;
+    expect(act(e, { type: "choose", card: `help:${hostileAsk.id}`, choice: 2 }).status).toBe("completed");
+    const hostileOutcome = (e as { lastChoice?: { line: string; changes: { kind: string }[] } }).lastChoice;
+    expect(hostileOutcome?.line).toBe("The work ends before it is done.");
+    expect(hostileOutcome?.changes.some((ch) => ch.kind === "regard")).toBe(false);
+    expect(fisher.owes).toBeUndefined();
+    expect(fisher.trust).toBe(trustBeforeHostile);
+    expect(fisher.terror?.fight).toBe(true);
+    expect(fisher.memories.slice(memBeforeHostile).some((m) => m.includes("did what I asked"))).toBe(false);
+    delete fisher.terror;
+    fisher.pos = { ...fisher.work };
+    p.pos = { ...fisher.work, x: fisher.work.x + 1 };
+    e.answerAsk(fisher, "accepted", { kind: "help", target: fisher.name, what: "fish with hand lines" });
+    const deathAsk = s.asks![0];
+    e.cards = [];
+    step();
+    const trustBeforeDeath = fisher.trust;
+    e.advance = (secs: number) => {
+      origAdvance(secs);
+      p.dead = "a beating";
+    };
+    e.lastChoice = undefined;
+    expect(act(e, { type: "choose", card: `help:${deathAsk.id}`, choice: 2 }).status).toBe("completed");
+    expect(e.lastChoice).toBeUndefined();
+    expect(fisher.owes).toBeUndefined();
+    expect(fisher.trust).toBe(trustBeforeDeath);
+    delete p.dead;
+    e.advance = origAdvance;
+
+    // 3. Ordinary fishing lesson completes safely when no fight is active, preserving sibling asks and leaving baskets untouched.
     e.setback = undefined;
     fisher.trust = 1;
+    fisher.pos = { ...fisher.work };
+    p.pos = { ...fisher.work, x: fisher.work.x + 1 };
     p.memories = [];
+    const siblingAsk: import("../src/core/types").Ask = {
+      id: "sibling-ask",
+      by: brawler.id,
+      kind: "help",
+      what: "mend a fence",
+      at: s.clock,
+      until: s.clock + 86400,
+      accepted: true,
+    };
+    s.asks = [siblingAsk];
     e.answerAsk(fisher, "accepted", { kind: "help", target: fisher.name, what: "fish with hand lines" });
-    const cleanAsk = s.asks![0];
+    const cleanAsk = s.asks.find((a) => a.by === fisher.id)!;
     e.cards = [];
     step();
     expect(e.cards[0]?.choose?.card).toBe(`help:${cleanAsk.id}`);
     expect(act(e, { type: "choose", card: `help:${cleanAsk.id}`, choice: 2 }).status).toBe("completed");
+    expect(s.asks).toEqual([siblingAsk]);
     expect(fisher.trust).toBeGreaterThanOrEqual(4);
     expect(fisher.owes).toBe(true);
     expect(fisher.terror).toBeUndefined();
@@ -933,18 +989,23 @@ describe("shared deterministic foundation", () => {
     expect(basket.carriedBy).toBeUndefined();
 
     // 4. Negative control: deliberate theft of the fisher's baskets still provokes hostility normally.
+    fisher.pos = { ...p.pos, x: p.pos.x - 1 };
     const beforeSteal = fisher.trust;
     expect(act(e, { type: "interact", target: basket.id, action: "pickup" }).status).toBe("completed");
     expect(fisher.trust).toBe(beforeSteal - 8);
     expect(p.memories).toContain(`property:${basket.id}`);
 
-    // 5. pendingCollapse exits advance() immediately and clears allyCall; becomeKin() clears predecessor setback & allyCall.
+    // 5. pendingCollapse exits advance() immediately and clears allyCall/pending panels; die()/becomeKin() clear them too.
     e.allyCall = fisher.id;
+    e.pendingComputer = "office";
+    e.pendingInstrument = { objectId: basket.id, instrument: "lute", name: "Lute" };
     const clockBeforeCollapse = s.clock;
     (e as unknown as { pendingCollapse?: { by: string; part: string } }).pendingCollapse = { by: brawler.name, part: "broken-arm" };
     e.advance(9000);
     expect(s.clock - clockBeforeCollapse).toBeLessThan(10 * 3600 + 60);
     expect(e.allyCall).toBeUndefined();
+    expect(e.pendingComputer).toBeUndefined();
+    expect(e.pendingInstrument).toBeUndefined();
     expect(e.setback).toBeDefined();
     let heir = e.heirs()[0];
     if (!heir) {
@@ -956,10 +1017,19 @@ describe("shared deterministic foundation", () => {
     }
     expect(heir).toBeDefined();
     e.allyCall = fisher.id;
-    s.player.dead = "a beating";
+    e.pendingComputer = "office";
+    e.pendingInstrument = { objectId: basket.id, instrument: "lute", name: "Lute" };
+    (e as unknown as { die(cause: string): void }).die("a beating");
+    expect(e.pendingComputer).toBeUndefined();
+    expect(e.pendingInstrument).toBeUndefined();
+    e.allyCall = fisher.id;
+    e.pendingComputer = "office";
+    e.pendingInstrument = { objectId: basket.id, instrument: "lute", name: "Lute" };
     expect(e.becomeKin(heir!.id)).toBe(true);
     expect(e.setback).toBeUndefined();
     expect(e.allyCall).toBeUndefined();
+    expect(e.pendingComputer).toBeUndefined();
+    expect(e.pendingInstrument).toBeUndefined();
   });
   it("non-survival collapse with an active adjacent fighter and no rescuer collapses once without recursing", () => {
     const e = createSession("roman", "collapse-no-recurse");
@@ -981,6 +1051,21 @@ describe("shared deterministic foundation", () => {
     expect(s.clock - clockBefore).toBeLessThan(6 * 3600);
     expect(p.inventory.meat).toBe(4);
     expect(p.health).toBe(20);
+
+    // If the player dies during a non-survival collapse advance(), collapse() must not overwrite die()'s state.
+    const e2 = createSession("roman", "collapse-death-non-survival");
+    const s2 = e2.state, p2 = s2.player;
+    delete s2.manifest.survival;
+    const origAdv = e2.advance.bind(e2);
+    e2.advance = (secs: number) => {
+      origAdv(secs);
+      (e2 as unknown as { die(cause: string): void }).die("fever");
+    };
+    (e2 as unknown as { collapse(by: string, part: string): void }).collapse("attacker", "broken-arm");
+    expect(p2.dead).toBe("fever");
+    expect(p2.activity).toBe("Dead");
+    expect(p2.health).toBe(0);
+    expect(e2.setback).toBeUndefined();
   });
   it("threatNear pauses only for active same-space fighters within 10 tiles, leaving distant, expired, indoors, or frightened bystanders harmless to everyday talk and lessons", () => {
     const e = smallSession(settingFor(places.find((p) => p.id === "london")!, 1750), "threat-near-scope");

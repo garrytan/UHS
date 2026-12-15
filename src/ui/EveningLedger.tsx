@@ -281,9 +281,10 @@ export function EveningLedger({
 
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (e.metaKey || e.ctrlKey || e.altKey || e.repeat || !["Enter", " ", "Escape"].includes(e.key)) return;
+      if (e.metaKey || e.ctrlKey || e.altKey || !["Enter", " ", "Escape"].includes(e.key)) return;
       e.preventDefault();
       e.stopPropagation();
+      if (e.repeat) return;
       if (resting) {
         setResting(false);
         return;

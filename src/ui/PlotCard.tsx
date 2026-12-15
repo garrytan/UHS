@@ -581,7 +581,14 @@ export function PlotCard({ runtime, card, look: dress, onLook, onAnswer, onClose
   }, []);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (leaving || withdrawn || cardKeyBlocked(e.target, section.current)) return;
+      if (withdrawn || cardKeyBlocked(e.target, section.current)) return;
+      if (leaving) {
+        if (e.key === "Tab" || (!e.metaKey && !e.ctrlKey && !e.altKey && (e.key === "Enter" || e.key === " " || e.key === "Escape"))) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+        return;
+      }
       if (e.key === "Tab" && section.current) {
         const controls = [...section.current.querySelectorAll<HTMLElement>('button:not(:disabled), summary, a[href], [tabindex="0"]')]
           .filter((el) => el.getClientRects().length);
@@ -600,12 +607,19 @@ export function PlotCard({ runtime, card, look: dress, onLook, onAnswer, onClose
         return;
       }
       if (e.metaKey || e.ctrlKey || e.altKey) return;
-      if (e.key === "Escape") asked ? setAsked(undefined) : close();
-      else if (!done && !e.repeat && (e.key === "Enter" || e.key === " ")) finish();
-      else if (done && !e.repeat && (e.key === "Enter" || e.key === " ") && begin.current && (outcome || !card.choose)) {
+      if (e.key === "Escape") {
+        if (!e.repeat) asked ? setAsked(undefined) : close();
+      } else if (!done && (e.key === "Enter" || e.key === " ")) {
+        if (!e.repeat) finish();
+      } else if (done && (e.key === "Enter" || e.key === " ") && begin.current && (outcome || !card.choose)) {
         const target = e.target as HTMLElement | null;
-        if (target?.closest?.("summary, a[href]") || (target?.closest?.("button") && target.closest("button") !== begin.current)) return;
-        begin.current.click();
+        if (target?.closest?.("summary, a[href]")) return;
+        const button = target?.closest?.("button");
+        if (button && button !== begin.current) {
+          if (!e.repeat) return;
+        } else if (!e.repeat) {
+          begin.current.click();
+        }
       }
       else return;
       e.preventDefault();
@@ -698,7 +712,7 @@ export function PlotCard({ runtime, card, look: dress, onLook, onAnswer, onClose
               focus={begin}
               items={outcome ? [{ label: "Continue", pick: () => close(outcome.go ? () => runtime.setOff({ kind: "seek", actor: outcome.go!, label: runtime.engine.state.actors.find((a) => a.id === outcome.go)?.name ?? "them" }) : undefined), primary: true }] : [
                 ...(speaker && approached
-                  ? [{ label: "Answer", pick: () => { onLook(); onClose(); onAnswer(speaker.id, line || card.text); }, primary: true }]
+                  ? [{ label: "Answer", pick: () => { if (leaving || gate.current!.closed) return; onLook(); gate.current!.now(); onAnswer(speaker.id, line || card.text); }, primary: true }]
                   : []),
                 { label: speaker ? "Later" : "Continue", pick: () => (done ? close() : finish()) },
               ]}
@@ -715,6 +729,7 @@ export function PlotCard({ runtime, card, look: dress, onLook, onAnswer, onClose
         data-look={dress}
         style={colours}
         data-leaving={leaving || undefined}
+        inert={leaving}
         onKeyDown={(e) => { if (!e.metaKey && !e.ctrlKey && !e.altKey) { e.stopPropagation(); e.nativeEvent.stopPropagation(); } }}
       >
         <section
@@ -760,6 +775,7 @@ export function PlotCard({ runtime, card, look: dress, onLook, onAnswer, onClose
       data-look={dress}
       style={colours}
       data-leaving={leaving || undefined}
+      inert={leaving}
       onKeyDown={(e) => { if (!e.metaKey && !e.ctrlKey && !e.altKey) { e.stopPropagation(); e.nativeEvent.stopPropagation(); } }}
     >
       <section ref={section} tabIndex={-1} className="plot-card" data-kind={card.kind} role="dialog" aria-modal="true" aria-label={card.title}>
