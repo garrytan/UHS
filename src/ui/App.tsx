@@ -461,8 +461,14 @@ export function App({ runtime, onReady, active = true }: { runtime: Runtime; wri
   const modal = panel === "world" ? "world" : visit ? "visit" : panel;
   const dismiss = () => {
     if (visit) runtime.visitChoice(visit, "leave");
+    setDialogueActorId(null);
     setModal(null);
   };
+  useEffect(() => {
+    if (!visit) return;
+    setModal((m) => (m === "world" ? m : null));
+    setDialogueActorId(null);
+  }, [visit]);
   const [shopWith, setShopWith] = useState<{ id: string; item?: string }>();
   const openShop = (id: string) => { setShopWith({ id }); setModal(runtime.engine.menuOf(id) ? "menu" : "shop"); };
   const [yearsToEnd, setYearsToEnd] = useState(false);
@@ -474,7 +480,7 @@ export function App({ runtime, onReady, active = true }: { runtime: Runtime; wri
     const panel = modalPanel.current;
     if (!panel) return;
     const previous = document.activeElement as HTMLElement | null;
-    panel.querySelector<HTMLButtonElement>(visit ? ".visit-leave" : ".close-modal, .splash-return")?.focus({ preventScroll: true });
+    panel.querySelector<HTMLButtonElement>(modal === "visit" ? ".visit-leave" : ".close-modal, .splash-return")?.focus({ preventScroll: true });
     const trap = (event: KeyboardEvent) => {
       if (event.key !== "Tab") return;
       const controls = [...panel.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), a[href], [tabindex="0"]')]
@@ -485,6 +491,9 @@ export function App({ runtime, onReady, active = true }: { runtime: Runtime; wri
     };
     panel.addEventListener("keydown", trap);
     return () => { panel.removeEventListener("keydown", trap); previous?.focus({ preventScroll: true }); };
+  }, [modal]);
+  useLayoutEffect(() => {
+    if (modal === "visit") modalPanel.current?.querySelector<HTMLButtonElement>(".visit-leave")?.focus({ preventScroll: true });
   }, [modal, visit]);
   const evening = runtime.engine.state.evening;
   const eveningSeen = useRef(evening?.day);
@@ -1176,7 +1185,11 @@ export function App({ runtime, onReady, active = true }: { runtime: Runtime; wri
       if (runtime.timeTravelLocked || runtime.workInProgress || modal === "world") return;
       const overlay = overlayRef.current;
       if (!overlay.critical && runtime.visit) {
-        if (e.key === "Escape") runtime.visitChoice(runtime.visit, "leave");
+        if (e.key === "Escape") {
+          runtime.visitChoice(runtime.visit, "leave");
+          setDialogueActorId(null);
+          setModal((m) => (m === "world" ? m : null));
+        }
         if (e.repeat && (e.key === "Enter" || e.code === "Space")) e.preventDefault();
         return;
       }

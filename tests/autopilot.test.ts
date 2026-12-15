@@ -196,6 +196,25 @@ describe("named life aim steps", () => {
     expect(r.visit).toMatchObject({ phase: "ask", open: true });
     r.visitChoice(r.visit!, "leave");
 
+    // Mounted or perched callers stop with a dismount/climb-down notice rather than opening visit.
+    p.riding = { id: "horse-1", name: "Horse", kind: "horse", gait: "walk", speed: 0 } as never;
+    door.open = false;
+    r.setOff({ kind: "go", to: { x: 4, y: 4, space: home.id }, label: home.name });
+    r.tick();
+    expect(r.autopilot).toBeUndefined();
+    expect(r.visit).toBeUndefined();
+    expect(r.notice).toBe("Dismount first.");
+    delete p.riding;
+
+    p.perch = { label: "the roof", x: p.pos.x, y: p.pos.y } as never;
+    door.open = true;
+    r.setOff({ kind: "go", to: { x: 4, y: 4, space: home.id }, label: home.name });
+    r.tick();
+    expect(r.autopilot).toBeUndefined();
+    expect(r.visit).toBeUndefined();
+    expect(r.notice).toBe("Climb down from the roof first.");
+    delete p.perch;
+
     // Non-private household interiors keep the plain uninvited notice.
     home.venueRoom = { venue: home.id, room: "back" };
     try {

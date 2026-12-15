@@ -344,6 +344,165 @@ describe("private visits", () => {
     expect(visitGreeting(start.setting, owner, "visit-1", true)).toBe("Greet and ask to enter");
     expect(visitGreeting(start.setting, owner, "visit-0", true)).toBe("Ask to enter");
   });
+
+  it("preserves near-arrival actions when inspecting a private home from across the street", () => {
+    const { e, b, door, from } = doorstep();
+    e.state.player.pos = { x: from.x, y: from.y + 4, space: "outside" };
+    const hasAction = (id: string, near: boolean, action: string) =>
+      e.inspect(id, near)!.affordances.find(a => a.command.type === "interact" && a.command.action === action);
+    expect(hasAction(b.id, false, "enter")?.enabled).toBe(false);
+    expect(hasAction(b.id, true, "enter")?.enabled).toBe(true);
+    expect(hasAction(door.id, false, "knock")).toBeUndefined();
+    expect(hasAction(door.id, true, "knock")?.enabled).toBe(true);
+  });
+
+  it("ignores blocked diagonal corners, carts, ploughs, stocks, fire and shove-expired permission", () => {
+    const { e, b, door, owner, move, from } = doorstep();
+    // Diagonal step past a blocked orthogonal wall cell must not open the visit modal or enter.
+    const diagFrom = { x: door.pos.x + 1, y: from.y, space: "outside" };
+    const diag = { type: "move", dx: -1, dy: door.pos.y - from.y } as const;
+    e.state.player.pos = { ...diagFrom };
+    const origBlocked = e.world.blocked.bind(e.world);
+    e.world.blocked = (x, y, space) => (x === diagFrom.x && y === door.pos.y) || origBlocked(x, y, space);
+    expect(e.visitDoor(diag)).toBeUndefined();
+    expect(act(e, diag).status).toBe("rejected");
+    expect(e.state.player.pos.space).toBe("outside");
+    e.world.blocked = origBlocked;
+
+    e.state.player.pos = { ...from };
+    e.state.player.drivingCart = { cart: "c1", kind: "cart", harness: "draft", draft: [] } as never;
+    expect(e.visitDoor(move)).toBeUndefined();
+    delete e.state.player.drivingCart;
+
+    e.state.player.guidingPlough = "p1" as never;
+    expect(e.visitDoor(move)).toBeUndefined();
+    delete e.state.player.guidingPlough;
+
+    e.state.player.stocked = e.state.clock + 60;
+    expect(e.visitDoor(move)).toBeUndefined();
+    delete e.state.player.stocked;
+
+    e.state.fires = [{ x: 1, y: 1, place: b.id, until: e.state.clock + 120 }];
+    expect(e.visitDoor(move)).toBeUndefined();
+    e.state.fires = [];
+
+    // Shove effort pushes arrival past a short invitation window.
+    const blocker = e.state.actors.find(a => a.id !== owner.id && a.kind === "human")!;
+    blocker.pos = { ...door.pos };
+    e.state.permissions[b.owner] = e.state.clock + 2;
+    expect(e.visitDoor(move)).toBeTruthy();
+  });
+
+  it("rejects mounted and perched door attempts immediately without opening the visit modal or burning time", () => {
+    const { e, door, enter, ask, from } = doorstep();
+    const openCmd = { type: "interact", target: door.id, action: "open" } as const;
+    const clock = e.state.clock;
+
+    e.state.player.riding = { id: "horse-1", name: "Horse", kind: "horse", gait: "walk", speed: 0 } as never;
+    expect(e.visitDoor(enter)).toBeUndefined();
+    expect(e.visitDoor(ask)).toBeUndefined();
+    for (const c of [enter, ask, openCmd]) {
+      expect(act(e, c)).toMatchObject({ status: "rejected", reason: "Dismount first.", elapsedSeconds: 0 });
+    }
+    delete e.state.player.riding;
+
+    e.state.player.perch = { label: "the wall", x: from.x, y: from.y } as never;
+    expect(e.visitDoor(enter)).toBeUndefined();
+    expect(e.visitDoor(ask)).toBeUndefined();
+    for (const c of [enter, ask, openCmd]) {
+      expect(act(e, c)).toMatchObject({ status: "rejected", reason: "Climb down from the wall first.", elapsedSeconds: 0 });
+    }
+    expect(e.state.clock).toBe(clock);
+    expect(e.state.player.pos).toEqual(from);
+  });
+
+  it("aborts enter and knock when the caller is displaced, stocked, or the building loses its roof mid-action", () => {
+    const { e, b, door, enter, ask, from } = doorstep();
+    const orig = e.advance.bind(e);
+    vi.spyOn(e, "advance").mockImplementationOnce((sec) => { orig(sec); e.state.player.pos = { x: from.x + 6, y: from.y, space: "outside" }; });
+    act(e, { ...enter, uninvited: true });
+    expect(e.state.player.pos.space).toBe("outside");
+
+    e.state.player.pos = { ...from };
+    vi.spyOn(e, "advance").mockImplementationOnce((sec) => { orig(sec); e.state.player.stocked = e.state.clock + 120; });
+    act(e, { ...enter, uninvited: true });
+    expect(e.state.player.pos.space).toBe("outside");
+    delete e.state.player.stocked;
+
+    e.state.player.pos = { ...from };
+    const origStructure = b.structure;
+    vi.spyOn(e, "advance").mockImplementationOnce((sec) => { orig(sec); b.structure = { fabric: "timber", roof: 0.2, wall: 1 } as never; });
+    act(e, { ...enter, uninvited: true });
+    expect(e.state.player.pos.space).toBe("outside");
+    b.structure = origStructure;
+
+    // During a 30s knock, losing the roof aborts the knock and closes visit without granting permission.
+    const r = new Runtime(e, { cacheTerrain: false });
+    r.ambientRate = 0;
+    try {
+      door.open = false;
+      r.command(ask);
+      vi.spyOn(e, "advance").mockImplementationOnce((sec) => { orig(sec); b.structure = { fabric: "timber", roof: 0.2, wall: 1 } as never; });
+      r.visitChoice(r.visit!, "ask");
+      expect(e.doorReply).toBeUndefined();
+      expect(e.state.permissions[b.owner]).toBeUndefined();
+      expect(r.visit).toBeUndefined();
+    } finally { b.structure = origStructure; r.dispose(); }
+  });
+
+  it("handles multi-household confrontation, non-private trespass/knock, non-stacking answerer and replay reset", () => {
+    const { e, b, door, owner, enter, ask, from } = doorstep();
+    const second = e.state.actors.find(a => a.id !== owner.id && a.kind === "human")!;
+    second.householdId = "host-2";
+    second.trust = 0;
+    second.relations = [];
+    e.state.households!.push({ id: "host-2", residence: b.id, members: [second.id], home: owner.home!, storeId: "" });
+
+    // Non-private household room (venueRoom) still triggers trespassing for its household.
+    b.venueRoom = { venue: b.id, room: "back" };
+    e.state.player.pos = { x: 4, y: 4, space: b.id };
+    second.pos = { x: 5, y: 4, space: b.id };
+    expect(e.trespassing(second)).toBe(true);
+    delete b.venueRoom;
+
+    // Answerer stepping outside avoids standing on top of another actor.
+    e.state.player.pos = { ...from };
+    owner.pos = { x: 4, y: 4, space: b.id };
+    owner.trust = 1;
+    const bystander = second;
+    bystander.pos = { x: from.x + 1, y: from.y, space: "outside" };
+    door.open = false;
+    e.state.clock = Math.floor(e.state.clock / 86400) * 86400 + 12 * 3600;
+    act(e, ask);
+    expect(owner.pos.space).toBe("outside");
+    expect(owner.pos).not.toEqual(bystander.pos);
+    expect(owner.pos).not.toEqual(from);
+
+    // Non-private household room (venueRoom) lets a non-owner occupant answer a shut door.
+    b.venueRoom = { venue: b.id, room: "back" };
+    door.open = false;
+    e.state.permissions[b.owner] = 0;
+    owner.pos = { x: from.x + 10, y: from.y + 10, space: "outside" };
+    bystander.pos = { x: 4, y: 4, space: b.id };
+    bystander.trust = 1;
+    bystander.offRoutine = true;
+    e.state.player.pos = { ...from };
+    act(e, ask);
+    expect(e.doorAnswer).toBe(bystander.id);
+    delete b.venueRoom;
+
+    // loadReplay clears any open visit dialog before rebuilding the engine.
+    e.state.player.pos = { ...from };
+    e.state.permissions[b.owner] = 0;
+    door.open = true;
+    const r = new Runtime(e, { cacheTerrain: false });
+    try {
+      r.command(enter);
+      expect(r.visit).toBeTruthy();
+      r.loadReplay({ manifest: e.state.manifest, commands: [] });
+      expect(r.visit).toBeUndefined();
+    } finally { r.dispose(); }
+  });
 });
 
 describe("walking through", () => {
@@ -439,11 +598,14 @@ describe("breaking in", () => {
     act(e, { type: "interact", target: door.id, action: "close" });
     expect(door.open).toBe(true);
     // In through the wreck; they come at you and you take blows.
-    if (e.visitDoor({ type: "move", dx: d.x - from.x, dy: d.y - from.y })) {
-      expect(act(e, { type: "move", dx: d.x - from.x, dy: d.y - from.y }).status).toBe("rejected");
+    const step = { type: "move", dx: d.x - from.x, dy: d.y - from.y } as const;
+    const isPrivate = house.access === "household" && !house.venueRoom;
+    expect(Boolean(e.visitDoor(step))).toBe(isPrivate);
+    if (isPrivate) {
+      expect(act(e, step).status).toBe("rejected");
       expect(e.state.player.pos.space).toBe("outside");
       act(e, { type: "interact", action: "enter", target: house.id, uninvited: true });
-    } else act(e, { type: "move", dx: d.x - from.x, dy: d.y - from.y });
+    } else act(e, step);
     expect(e.state.player.pos.space).toBe(house.id);
     const health = e.state.player.health ?? 100;
     for (let n = 0; n < 12; n++) act(e, { type: "wait", seconds: 6 });

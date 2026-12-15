@@ -1614,7 +1614,7 @@ export class Runtime {
       if (result?.status === "completed" && e.doorReply) {
         const actor = s.actors.find(a => a.id === e.doorAnswer);
         this.visit = { ...shown, phase: "reply", revision: s.revision, open: !!door.open,
-          reply: e.doorReply, invited: !e.visitDoor(enter),
+          reply: e.doorReply, invited: !!door.open && !e.visitDoor(enter),
           speaker: actor && !e.validate({ type: "interact", action: "talk", target: actor.id }) ? actor : undefined };
       }
       e.doorAnswer = e.doorReply = undefined;
@@ -3474,6 +3474,7 @@ export class Runtime {
     const commands =
       envelope.commands ?? envelope.entries?.map((e) => e.request);
     if (!commands) throw Error("Missing trajectory commands.");
+    this.visit = undefined;
     this.stop(false);
     this.engine = createSession(
       envelope.manifest.pack,

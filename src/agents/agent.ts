@@ -225,9 +225,17 @@ export class Agent {
         this.narrating = true;
         try {
           const turn = await this.runtime.say(a.text);
-          const events = this.runtime.running ? await this.drive() : undefined;
+          let visitNote: string | undefined;
+          if (this.runtime.visit) {
+            const visit = this.runtime.visit;
+            this.runtime.visitChoice(visit, "leave");
+            visitNote = `${visit.title}. Ask to enter first.`;
+            this.runtime.notice = visitNote;
+          }
+          const events = !visitNote && this.runtime.running ? await this.drive() : undefined;
           await this.settle();
-          return { ...this.outcome(turn.error ? "unavailable" : events?.interrupted ? "interrupted" : "completed", [turn.text, ...turn.outcomes, turn.error ?? "", ...(events?.lines ?? [])]), verdict: turn.reply?.verdict };
+          const lines = [turn.text, ...turn.outcomes, ...(visitNote && !turn.outcomes.includes(visitNote) ? [visitNote] : []), turn.error ?? "", ...(events?.lines ?? [])];
+          return { ...this.outcome(turn.error ? "unavailable" : visitNote || events?.interrupted ? "interrupted" : "completed", lines), verdict: turn.reply?.verdict };
         } finally {
           this.narrating = false;
         }

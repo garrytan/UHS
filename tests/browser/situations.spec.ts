@@ -383,11 +383,39 @@ test.describe("private visits", () => {
     await page.keyboard.down("ArrowUp");
     await page.keyboard.up("ArrowUp");
     await expect(dialog).toBeHidden();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
     expect(await pos()).toEqual(host.from);
     await page.keyboard.press("f");
     await dialog.getByText("Go in uninvited").click();
     await expect(dialog.getByText("Cancel")).toBeFocused();
     await dialog.getByText("Cancel").click();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    // Live outdoor dialogue must not resurface when a private visit opens and is dismissed.
+    const otherId = await page.evaluate(host => {
+      const r = (window as any).__uhs, e = r.engine, s = e.state, p = s.player;
+      const h = s.households.find((x: any) => x.residence === host.home);
+      const other = s.actors.find((a: any) => a.kind === "human" && a.id !== host.id && !h?.members.includes(a.id) && !a.dead);
+      const spot = [{ x: p.pos.x + 1, y: p.pos.y }, { x: p.pos.x - 1, y: p.pos.y }, { x: p.pos.x, y: p.pos.y + 1 }]
+        .find(pt => !e.blocked(pt.x, pt.y, "outside")) ?? { x: p.pos.x + 1, y: p.pos.y };
+      Object.assign(other, { pos: { ...spot, space: "outside" }, offRoutine: true, terror: undefined });
+      r.emit();
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "q", bubbles: true }));
+      return other.id;
+    }, host);
+    await expect(page.getByRole("dialog", { name: /^Conversation with / })).toBeVisible();
+    await page.evaluate(host => {
+      const r = (window as any).__uhs;
+      r.command({ type: "interact", target: host.home, action: "enter" });
+    }, host);
+    await expect(dialog).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await page.evaluate(({ otherId, from }) => {
+      const r = (window as any).__uhs;
+      const other = r.engine.state.actors.find((a: any) => a.id === otherId);
+      if (other) other.pos = { ...from, y: from.y + 6 };
+      r.emit();
+    }, { otherId, from: host.from });
     await page.evaluate(host => {
       const r = (window as any).__uhs, s = r.engine.state;
       const another = s.actors.find((a: any) => a.kind === "human" && a.id !== host.id);
@@ -414,6 +442,9 @@ test.describe("private visits", () => {
     await dialog.getByText("Leave", { exact: true }).tap();
     await page.locator(".touch-primary[data-kind=door]").tap();
     await expect(dialog).toBeVisible();
+    const headerBox = (await dialog.locator(".visit-header h2").boundingBox())!;
+    const closeBox = (await dialog.locator(".close-modal").boundingBox())!;
+    expect(headerBox.x + headerBox.width).toBeLessThanOrEqual(closeBox.x + 1);
     await page.screenshot({ path: "artifacts/visit-phone.png" });
     await dialog.locator(".visit-ask").tap();
     expect(await page.evaluate(id => {

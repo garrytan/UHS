@@ -224,6 +224,9 @@ export class Autopilot {
       if (!route.length) return { done: `You cannot get to ${label}.` };
       return { route };
     }
+    const player = this.engine.state.player;
+    if (player.riding) return { done: "Dismount first." };
+    if (player.perch) return { done: `Climb down from ${player.perch.label} first.` };
     const shut = this.engine.state.objects.find((o) => o.id === doorId(place) && !o.open);
     const enter = { type: "interact", target: place.id, action: "enter" } as const;
     if (this.engine.visitDoor(enter))
