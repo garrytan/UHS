@@ -619,7 +619,7 @@ describe("private visits", () => {
         expect(e.state.player.pos).toEqual(from);
         expect(e.state.permissions[b.owner]).toBeUndefined();
 
-        // Refused reply -> risk moves to confirm; reply -> confirm clears without entry
+        // Refused reply: confirm × leave, reply-uninvited × {ask, leave, enter, risk, confirm}
         owner.pos = { x: 4, y: 4, space: b.id };
         owner.trust = -1;
         r.command(enter);
@@ -627,7 +627,34 @@ describe("private visits", () => {
         expect(r.visit).toMatchObject({ phase: "reply", invited: false, open: true });
         r.visitChoice(r.visit!, "risk");
         expect(r.visit?.phase).toBe("confirm");
+        const beforeConfirmLeave = e.state.clock;
         r.visitChoice(r.visit!, "leave");
+        expect(r.visit).toBeUndefined();
+        expect(e.state.player.pos).toEqual(from);
+        expect(e.state.clock).toBe(beforeConfirmLeave);
+
+        r.command(enter);
+        r.visitChoice(r.visit!, "ask");
+        const beforeUninvitedAsk = e.state.clock;
+        r.visitChoice(r.visit!, "ask");
+        expect(r.visit).toBeUndefined();
+        expect(e.state.clock).toBe(beforeUninvitedAsk);
+
+        r.command(enter);
+        r.visitChoice(r.visit!, "ask");
+        const beforeUninvitedLeave = e.state.clock;
+        r.visitChoice(r.visit!, "leave");
+        expect(r.visit).toBeUndefined();
+        expect(e.state.player.pos).toEqual(from);
+        expect(e.state.clock).toBe(beforeUninvitedLeave);
+
+        r.command(enter);
+        r.visitChoice(r.visit!, "ask");
+        const beforeUninvitedEnter = e.state.clock;
+        r.visitChoice(r.visit!, "enter");
+        expect(r.visit).toBeUndefined();
+        expect(e.state.player.pos).toEqual(from);
+        expect(e.state.clock).toBe(beforeUninvitedEnter);
 
         r.command(enter);
         r.visitChoice(r.visit!, "ask");
@@ -635,7 +662,17 @@ describe("private visits", () => {
         expect(r.visit).toBeUndefined();
         expect(e.state.player.pos).toEqual(from);
 
-        // Invited reply: reply × ask ignores without re-knocking; expired permission invalidates reply × enter
+        // Shut door: ask × risk clears without opening confirm phase
+        const door = e.doorOf(b.id)!;
+        door.open = false;
+        r.command({ type: "interact", action: "knock", target: door.id });
+        expect(r.visit).toMatchObject({ phase: "ask", open: false });
+        r.visitChoice(r.visit!, "risk");
+        expect(r.visit).toBeUndefined();
+        expect(e.state.player.pos).toEqual(from);
+        door.open = true;
+
+        // Invited reply: all 6 cells (ask, leave, risk, confirm, talk, enter + expired permission)
         owner.trust = 1;
         r.command(enter);
         r.visitChoice(r.visit!, "ask");
@@ -643,6 +680,28 @@ describe("private visits", () => {
         r.visitChoice(r.visit!, "ask");
         expect(r.visit).toBeUndefined();
         expect(e.state.clock).toBe(afterAsk);
+
+        for (const choice of ["leave", "risk", "confirm"] as const) {
+          e.state.permissions[b.owner] = 0;
+          owner.pos = { x: 4, y: 4, space: b.id };
+          r.command(enter);
+          r.visitChoice(r.visit!, "ask");
+          expect(r.visit).toMatchObject({ phase: "reply", invited: true });
+          const clock = e.state.clock;
+          r.visitChoice(r.visit!, choice);
+          expect(r.visit).toBeUndefined();
+          expect(e.state.player.pos).toEqual(from);
+          expect(e.state.clock).toBe(clock);
+        }
+
+        e.state.permissions[b.owner] = 0;
+        owner.pos = { x: 4, y: 4, space: b.id };
+        r.command(enter);
+        r.visitChoice(r.visit!, "ask");
+        expect(r.visit).toMatchObject({ phase: "reply", invited: true, speaker: owner });
+        expect(r.visitChoice(r.visit!, "talk")).toBe(owner.id);
+        expect(r.visit).toBeUndefined();
+        expect(e.state.player.pos).toEqual(from);
 
         e.state.permissions[b.owner] = 0;
         owner.pos = { x: 4, y: 4, space: b.id };
@@ -684,17 +743,50 @@ describe("private visits", () => {
       expect(e.state.permissions[b.owner]).toBeUndefined();
     }
 
-    // In-flight say() resolving while runtime.visit is open does not arm autopilot or pollute narration
+    // Checking Talk availability on a newly-shunned speaker emits no refuse cue side effect
     {
-      const { e, enter, from } = doorstep();
+      const { e, owner, enter } = doorstep();
+      owner.trust = 0;
+      const r = new Runtime(e, { cacheTerrain: false });
+      const cueSpy = vi.spyOn(e, "cue");
+      try {
+        r.command(enter);
+        r.visitChoice(r.visit!, "ask");
+        expect(r.visit).toMatchObject({ phase: "reply", speaker: owner });
+        cueSpy.mockClear();
+        owner.shuns = e.state.clock + 600;
+        expect(r.visitChoice(r.visit!, "talk")).toBeUndefined();
+        expect(cueSpy).not.toHaveBeenCalled();
+      } finally { r.dispose(); }
+    }
+
+    // In-flight /api/narrator resolving while runtime.visit is open does not arm autopilot or pollute narration;
+    // say(), tapToWalk(), and approach() are all no-ops while visit is open
+    {
+      const { e, b, enter, from } = doorstep();
       const r = new Runtime(e, { cacheTerrain: false });
       let finish!: (res: Response) => void;
-      r.modelFetch = () => new Promise(res => { finish = res; });
+      let narratorCalls = 0;
+      let fetchCalls = 0;
+      r.modelFetch = (url) => {
+        fetchCalls++;
+        if (url === "/api/jev") return Promise.resolve(new Response("", { status: 503 }));
+        narratorCalls++;
+        return new Promise(res => { finish = res; });
+      };
       try {
         const pending = r.say("rest a moment");
+        await vi.waitFor(() => expect(narratorCalls).toBe(1));
         r.command(enter);
         expect(r.visit).toBeDefined();
+        const callsBefore = fetchCalls;
+        expect(await r.say("walk around")).toEqual({ text: "", outcomes: [] });
+        expect(fetchCalls).toBe(callsBefore);
         expect(r.walkTo({ x: from.x + 1, y: from.y })).toBe(false);
+        r.tapToWalk({ x: from.x + 1, y: from.y });
+        expect(r.running).toBe(false);
+        r.approach(b.id);
+        expect(r.running).toBe(false);
         r.setOff({ kind: "roam", run: false });
         expect(r.running).toBe(false);
         const beforeLog = e.state.narration?.length ?? 0;
@@ -702,11 +794,67 @@ describe("private visits", () => {
           text: JSON.stringify({ narration: "You pause to catch your breath.", intents: [], command: { type: "wait", seconds: 10 } }),
         }), { status: 200 }));
         const turn = await pending;
-        expect(turn.outcomes.join(" ")).not.toContain("Ask to enter first.");
+        expect(turn).toEqual({ text: "", outcomes: [] });
         expect(e.state.narration?.length ?? 0).toBe(beforeLog);
         r.visitChoice(r.visit!, "leave");
         expect(r.running).toBe(false);
       } finally { r.dispose(); }
+    }
+
+    // Knock on burning/roofless buildings rejects in validate() with 0s spent; waterfront-gear sheds are not private homes;
+    // invited() falls back to place.owner when no Household exists; walkThroughDoor() guards fire/roofless/encounter/stocked
+    {
+      const { e, b, door, owner, move, ask, from } = doorstep();
+      door.open = false;
+      const beforeFire = e.state.clock;
+      e.state.fires = [{ x: 1, y: 1, place: b.id, until: e.state.clock + 600 }];
+      expect(act(e, ask)).toMatchObject({ status: "rejected", elapsedSeconds: 0, reason: "It is on fire." });
+      expect(e.inspect(door.id)?.affordances.some(a => a.command.type === "interact" && a.command.action === "knock")).toBe(false);
+      expect(e.state.clock).toBe(beforeFire);
+      e.state.fires = [];
+
+      const origStructure = b.structure;
+      b.structure = { fabric: "timber", roof: 0.2, wall: 1 } as never;
+      expect(act(e, ask)).toMatchObject({ status: "rejected", elapsedSeconds: 0, reason: "The roof is gone." });
+      expect(e.inspect(door.id)?.affordances.some(a => a.command.type === "interact" && a.command.action === "knock")).toBe(false);
+      door.open = true;
+      expect(act(e, move)).toMatchObject({ status: "rejected", elapsedSeconds: 0, reason: "The roof is gone." });
+      b.structure = origStructure;
+
+      // waterfront-gear shed is excluded from privateHome()
+      const origClaim = b.claim;
+      b.claim = "waterfront-gear";
+      expect(e.visitDoor(move)).toBeUndefined();
+      b.claim = origClaim;
+
+      // Owner fallback in invited() when no Household record exists
+      e.state.households = [];
+      owner.trust = 2;
+      expect(e.visitDoor(move)).toBeUndefined();
+      owner.trust = 0;
+      owner.relations = [{ other: e.state.player.id, kind: "friend" } as never];
+      expect(e.visitDoor(move)).toBeUndefined();
+      owner.relations = [];
+      expect(e.visitDoor(move)).toBeDefined();
+
+      // Mid-step guards inside walkThroughDoor() for fire, roofless, encounter, and stocks
+      e.state.permissions[b.owner] = e.state.clock + 3600;
+      const origAdv = e.advance.bind(e);
+      for (const trigger of [
+        () => { e.state.fires = [{ x: 1, y: 1, place: b.id, until: e.state.clock + 600 }]; },
+        () => { b.structure = { fabric: "timber", roof: 0.2, wall: 1 } as never; },
+        () => { e.state.encounter = { card: "road" } as never; },
+        () => { e.state.player.stocked = e.state.clock + 120; },
+      ]) {
+        e.state.player.pos = { ...from };
+        vi.spyOn(e, "advance").mockImplementationOnce((sec) => { origAdv(sec); trigger(); });
+        act(e, move);
+        expect(e.state.player.pos.space).toBe("outside");
+        e.state.fires = [];
+        b.structure = origStructure;
+        delete e.state.encounter;
+        delete e.state.player.stocked;
+      }
     }
   });
 });
@@ -821,5 +969,74 @@ describe("breaking in", () => {
   it("shouts: capitals, and every stop an exclamation", async () => {
     const { shout } = await import("../src/narrator/dialogue");
     expect(shout("Get out of my house. Who are you?")).toBe("GET OUT OF MY HOUSE!! WHO ARE YOU!!");
+  });
+});
+
+describe("R120 failing-first reproducers for garrytan/UHS#15 (78cfabf)", () => {
+  it("public-building enter does not silently burn 10s when door.pos is occluded from a valid entrance tile (engine.ts:16522)", () => {
+    const e = createSettingSession({ ...panelSetting("kyoto", 1350), season: "summer" }, "repro-16522");
+    const pub = e.world.places.find(b => b.access !== "household" && !b.venueRoom && (() => {
+      const d = e.doorOf(b.id);
+      if (!d) return false;
+      d.open = true;
+      for (let dx = -3; dx <= 3; dx++) {
+        for (let dy = -3; dy <= 3; dy++) {
+          const pt = { x: b.entrance.x + dx, y: b.entrance.y + dy, space: "outside" as const };
+          if (Math.hypot(pt.x - b.entrance.x, pt.y - b.entrance.y) > 2.5 || e.blocked(pt.x, pt.y, "outside")) continue;
+          e.state.player.pos = pt;
+          const enter = { type: "interact" as const, action: "enter" as const, target: b.id };
+          const insp = e.inspect(b.id)?.affordances.find(a => a.command.type === "interact" && a.command.action === "enter");
+          if (!e.visible(d.pos) && !e.validate(enter) && insp?.enabled) return true;
+        }
+      }
+      return false;
+    })())!;
+    expect(pub).toBeDefined();
+    const before = e.state.clock;
+    const res = act(e, { type: "interact", action: "enter", target: pub.id });
+    expect(res.status).toBe("completed");
+    // Must actually enter (or reject in validate without burning 10s silently).
+    expect(e.state.player.pos.space).toBe(pub.id);
+    expect(e.state.clock).toBe(before + 10);
+  });
+
+  it("refused neutral knock at an open private home does not lure the sole resident outside to bypass trespass (engine.ts:16616)", () => {
+    const e = createSession("roman", "repro-16616");
+    const home = e.world.places.find(b => b.access === "household" && !b.venueRoom && !b.institution && e.doorOf(b.id))!;
+    const owner = e.state.actors.find(a => a.id === home.owner)!;
+    for (const a of e.state.actors) if (a.pos.space === home.id && a.id !== owner.id) a.pos = { x: 0, y: 0, space: "outside" };
+    owner.pos = { x: 4, y: 4, space: home.id };
+    owner.trust = 0;
+    owner.activity = "Resting";
+    e.state.clock = Math.floor(e.state.clock / 86400) * 86400 + 10 * 3600;
+    const door = e.doorOf(home.id)!;
+    door.open = true;
+    e.state.player.pos = { ...doorApproach(home), space: "outside" };
+    const r = new Runtime(e, { cacheTerrain: false });
+    try {
+      r.command({ type: "interact", action: "enter", target: home.id });
+      r.visitChoice(r.visit!, "ask");
+      expect(r.visit).toMatchObject({ phase: "reply", invited: false });
+      r.visitChoice(r.visit!, "risk");
+      r.visitChoice(r.visit!, "confirm");
+      expect(e.state.player.pos.space).toBe(home.id);
+      // Walking in right after being refused must still trigger confrontation or a trust penalty.
+      expect(e.confronting === owner.id || owner.trust < 0).toBe(true);
+    } finally {
+      r.dispose();
+    }
+  });
+
+  it("walking into an open doorway does not teleport the player into a burning building (engine.ts:11760)", () => {
+    const e = createSession("roman", "repro-11760");
+    const home = e.world.places.find(b => b.access === "household" && !b.venueRoom && !b.institution && e.doorOf(b.id))!;
+    const door = e.doorOf(home.id)!;
+    door.open = true;
+    e.state.fires = [{ x: 1, y: 1, place: home.id, until: e.state.clock + 600 }];
+    e.state.permissions[home.owner] = e.state.clock + 3600;
+    const from = doorApproach(home);
+    e.state.player.pos = { ...from, space: "outside" };
+    act(e, { type: "move", dx: door.pos.x - from.x, dy: door.pos.y - from.y });
+    expect(e.state.player.pos.space).toBe("outside");
   });
 });

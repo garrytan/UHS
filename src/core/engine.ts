@@ -4513,11 +4513,17 @@ export class Engine {
   }
   private invited(place: Place, at = this.state.clock) {
     const s = this.state;
-    return place.owner === s.player.id || (s.permissions[place.owner] ?? 0) > at ||
-      !!s.households?.some(h => (h.members.includes(place.owner) && h.members.includes(s.player.id)) || h.residence === place.id && (
-        h.id === s.player.householdId || h.members.includes(s.player.id) ||
-        s.actors.some(a => !a.dead && h.members.includes(a.id) && (a.trust >= 2 ||
-          (a.trust >= 0 && a.relations?.some(r => r.other === s.player.id && ["friend", "partner", "parent", "child"].includes(r.kind)))))));
+    if (place.owner === s.player.id || (s.permissions[place.owner] ?? 0) > at) return true;
+    const welcome = (a: Actor) => !a.dead && (a.trust >= 2 ||
+      (a.trust >= 0 && !!a.relations?.some(r => r.other === s.player.id && ["friend", "partner", "parent", "child"].includes(r.kind))));
+    if (s.households?.some(h => h.members.includes(place.owner) && h.members.includes(s.player.id))) return true;
+    const residences = s.households?.filter(h => h.residence === place.id) ?? [];
+    if (residences.length)
+      return residences.some(h => h.id === s.player.householdId || h.members.includes(s.player.id) ||
+        s.actors.some(a => h.members.includes(a.id) && welcome(a)));
+    if (!this.privateHome(place)) return false;
+    const owner = s.actors.find(a => a.id === place.owner);
+    return !!owner && welcome(owner);
   }
   /** The generated room of a house, built the first time anyone needs it.
    * The household's bed, chest, work station and way out move onto the
@@ -6508,8 +6514,11 @@ export class Engine {
   trespassing(a: Actor) {
     const space = this.state.player.pos.space;
     const place = space !== "outside" && this.world.place(parseFloor(space).place);
-    return !!place && place.access !== "public" && a.pos.space === space && !this.invited(place) &&
-      !!this.state.households?.some(h => h.id === a.householdId && h.residence === place.id);
+    if (!place || place.access === "public" || a.pos.space !== space || this.invited(place)) return false;
+    const hs = this.state.households?.filter(h => h.residence === place.id);
+    return hs?.length
+      ? hs.some(h => h.id === a.householdId || h.members.includes(a.id))
+      : this.privateHome(place) && a.id === place.owner;
   }
   withinEarshot(a: Actor, radius: number) {
     const p = this.state.player.pos;
@@ -6732,8 +6741,9 @@ export class Engine {
       if (by && !by.terror) by.offRoutine = false;
       this.intrusion = this.confronting = undefined;
     }
-    if (!place || !hs?.length || place.access === "public" || place.owner === p.id ||
-      hs.some(h => h.id === p.householdId || h.members.includes(p.id)) || p.dead) return;
+    const hasResident = !!hs?.length || (!!place && this.privateHome(place) && !!place.owner);
+    if (!place || !hasResident || place.access === "public" || place.owner === p.id ||
+      hs?.some(h => h.id === p.householdId || h.members.includes(p.id)) || p.dead) return;
     const i = this.intrusion ??= { place: place.id, since: clock };
     if (i.welcomed) return;
     if (i.done) {
@@ -6743,8 +6753,34 @@ export class Engine {
       if (by && this.canAnswerWarning(by) && clock - (i.warnedAt ?? i.since) >= (hour >= 21 || hour < 5 ? 15 : 45)) this.escalateIntrusion(by);
       return;
     }
-    const home = this.state.actors.filter(a => a.kind === "human" && hs.some(h => h.members.includes(a.id)) &&
+    const resident = (a: Actor) => hs?.length ? hs.some(h => h.members.includes(a.id)) : a.id === place.owner;
+    const home = this.state.actors.filter(a => a.kind === "human" && resident(a) &&
       a.pos.space === space && !/sleep/i.test(a.activity) && this.withinEarshot(a, 6) && this.indoorUse(a.id, a.pos)?.role !== "bed");
+    if (!home.length && !this.invited(place) && !this.fighting()) {
+      const step = { ...doorApproach(place), space: "outside" };
+      const atDoor = this.state.actors.filter(a => a.kind === "human" && !a.dead && !a.terror && !/sleep/i.test(a.activity) && resident(a) &&
+        a.pos.space === "outside" && distance(a.pos, step) <= 3 &&
+        (a.activity === "Answering the door" ||
+          (this.doorstep?.actor === a.id && this.doorstep.place === place.id && clock <= this.doorstep.until)));
+      const guard = atDoor.find(a => a.id === place.owner) ?? atDoor[0];
+      if (guard) {
+        const room = this.interiorOf(space);
+        const stepIn = [
+          [0, -1], [1, 0], [-1, 0], [0, 1],
+          [1, -1], [-1, -1], [1, 1], [-1, 1],
+          [0, -2], [2, 0], [-2, 0], [0, 2],
+        ]
+          .map(([dx, dy]) => ({ x: p.pos.x + dx, y: p.pos.y + dy, space }))
+          .find(pt =>
+            (!room || (room.walk.has(`${pt.x},${pt.y}`) && room.floor.has(`${pt.x},${pt.y}`))) &&
+            !this.blocked(pt.x, pt.y, space) && !this.actorAt(pt, guard.id) && this.visible(pt),
+          ) ?? this.indoorSpot(guard, space);
+        this.moveActor(guard, stepIn);
+        guard.activity = "Confronting an intruder";
+        if (this.doorstep?.actor === guard.id && this.doorstep.place === place.id) this.doorstep = undefined;
+        home.push(guard);
+      }
+    }
     if (!home.length || home.some(a => a.terror) || this.fighting()) return;
     const a = home.find(a => a.id === place.owner) ?? home.sort((a, b) => distance(a.pos, p.pos) - distance(b.pos, p.pos))[0];
     a.direction = this.directionTo(a.pos, p.pos);
@@ -11757,7 +11793,9 @@ export class Engine {
       const door = this.doorsByCell?.get(`${p.pos.x},${p.pos.y}`);
       if (!door?.open || !door.placeId) return;
       const place = this.world.place(door.placeId);
-      if (!place || (this.privateHome(place) && !this.invited(place))) return;
+      if (!place || roofless(place) || this.burningAt(0, 0, place.id) ||
+        this.state.encounter || (p.stocked ?? 0) > this.state.clock ||
+        (this.privateHome(place) && !this.invited(place))) return;
       const room = this.interiorOf(place.id);
       p.pos = room ? { ...room.entry, space: place.id } : { x: 6, y: 8, space: place.id };
       p.activity = "Indoors";
@@ -11803,8 +11841,10 @@ export class Engine {
   private doorsByCell?: Map<string, WorldObject>;
   doorAnswer?: string;
   doorReply?: string;
+  private doorstep?: { actor: string; place: string; until: number };
   private privateHome(place: Place) {
-    return place.access === "household" && !place.venueRoom && !place.institution && !place.claim?.startsWith("yard-") && !roofless(place);
+    return place.access === "household" && !place.venueRoom && !place.institution &&
+      !place.claim?.startsWith("yard-") && place.claim !== "waterfront-gear" && !roofless(place);
   }
   visitLabel(door: WorldObject) {
     return visitGreeting(this.world.pack.setting, this.state.player, this.state.manifest.seed, !!door.open);
@@ -12683,9 +12723,11 @@ export class Engine {
       if (object.broken) interact("close", "Close the door", false, "It hangs off its hinges");
       else if (object.open) interact("close", "Close the door");
       else if (verdict === "open") interact("open", "Open the door");
-      if (place && this.privateHome(place) && this.visitDoor({ type: "interact", action: "knock", target: object.id }, true))
-        interact("knock", this.visitLabel(object));
-      else if (!object.open && verdict !== "open") interact("knock", "Knock and wait");
+      if (place && !roofless(place) && !this.burningPlace(place.id)) {
+        if (this.privateHome(place) && this.visitDoor({ type: "interact", action: "knock", target: object.id }, true))
+          interact("knock", this.visitLabel(object));
+        else if (!object.open && verdict !== "open") interact("knock", "Knock and wait");
+      }
     }
     if (object.passage) {
       const fare = object.passage.back || (this.state.player.inventory["ferry-ticket"] ?? 0) > 0;
@@ -13074,6 +13116,12 @@ export class Engine {
       return c.target === this.hiveInReach() ? undefined : "There is no hive within reach.";
     if (c.type === "interact" && c.action === "enter" && this.burningPlace(c.target))
       return "It is on fire.";
+    if (c.type === "interact" && c.action === "knock") {
+      const o = this.object(c.target);
+      const place = o?.placeId ? this.world.place(o.placeId) : undefined;
+      if (place && this.burningPlace(place.id)) return "It is on fire.";
+      if (place && roofless(place)) return "The roof is gone.";
+    }
     if (c.type === "interact" && c.action === "talk") {
       const a = this.actorsById?.get(c.target);
       if (a && (a.shuns ?? 0) > this.state.clock) {
@@ -13172,6 +13220,13 @@ export class Engine {
         return "Put down the held object before jumping.";
       if (c.jump && c.traverse) return "Choose one movement style.";
       if (this.visitDoor(c)) return "Private home. Ask to enter first.";
+      if (p.pos.space === "outside" && !c.jump && !c.traverse && !this.onWall()) {
+        this.doorOf("");
+        const door = this.doorsByCell?.get(`${p.pos.x + c.dx},${p.pos.y + c.dy}`);
+        const place = door?.open && door.placeId ? this.world.place(door.placeId) : undefined;
+        if (place && this.burningPlace(place.id)) return "It is on fire.";
+        if (place && roofless(place)) return "The roof is gone.";
+      }
       if (p.riding && c.type === "move") {
         const mount = p.riding;
         if (mount.bucking) return "Hold on! Press F to steady your seat or E to bail off.";
@@ -13436,6 +13491,7 @@ export class Engine {
         return "They decline those terms.";
       return;
     }
+    if (c.type === "interact" && c.action === "knock" && objTarget?.kind === "door" && !objTarget.open) return;
     const offered = target.affordances.find(
       (a) => a.command.type === "interact" && a.command.action === c.action && (c.action !== "salt-fish" || a.command.item === c.item),
     );
@@ -16519,8 +16575,8 @@ export class Engine {
           this.advance(10);
           if (this.state.clock !== end || p.dead || this.setback?.serial !== setbackBefore || this.state.player !== p ||
             distance(p.pos, at) || this.state.encounter || (p.stocked ?? 0) > end || roofless(b) || this.burningAt(0, 0, b.id) ||
-            this.doorOf(b.id) !== door || (door && (!door.open || !this.visible(door.pos))) ||
-            (this.privateHome(b) && (!door?.open || (!c.uninvited && !this.invited(b, end + step))))) break;
+            this.doorOf(b.id) !== door || (door && !door.open) ||
+            (this.privateHome(b) && (!door?.open || !this.visible(door.pos) || (!c.uninvited && !this.invited(b, end + step))))) break;
           const room = this.interiorOf(b.id);
           p.pos = room ? { ...room.entry, space: b.id } : { x: 6, y: 8, space: b.id };
           const errand = this.state.asks?.find((x) => x.kind === "go-to" && x.place === b.id);
@@ -16620,6 +16676,7 @@ export class Engine {
         const setting = this.world.pack.setting;
         if (this.privateHome(place) && answerer.trust === 0 &&
           !(setting && outlookOf(this.state.manifest.seed, answerer, setting).stances.some(s => s.id === "general.hospitality"))) {
+          if (spot) this.doorstep = { actor: answerer.id, place: place.id, until: end + 180 };
           reply(spot ? `${answerer.name} says, “What do you need?”` : "A voice inside says, “Not right now.”");
           break;
         }

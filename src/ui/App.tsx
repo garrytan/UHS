@@ -460,7 +460,7 @@ export function App({ runtime, onReady, active = true }: { runtime: Runtime; wri
   const visit = runtime.visit;
   const modal = panel === "world" ? "world" : visit ? "visit" : panel;
   const dismiss = () => {
-    if (visit) runtime.visitChoice(visit, "leave");
+    if (modal === "visit" && visit) runtime.visitChoice(visit, "leave");
     setDialogueActorId(null);
     setModal(null);
   };
@@ -740,6 +740,11 @@ export function App({ runtime, onReady, active = true }: { runtime: Runtime; wri
     // Where to is the map's question: it plans the journey by rail.
     if (verb?.kind === "board") setModal("map");
     if (verb?.kind === "lift") setModal("lift");
+    const answered = !runtime.visit ? runtime.engine.doorAnswer : undefined;
+    if (answered) {
+      runtime.engine.doorAnswer = runtime.engine.doorReply = undefined;
+      openDialogue(answered);
+    }
     return verb;
   };
   // Reads the live snapshot so the keyboard listener never sees a stale world.
@@ -1184,7 +1189,7 @@ export function App({ runtime, onReady, active = true }: { runtime: Runtime; wri
     const listener = (e: KeyboardEvent) => {
       if (runtime.timeTravelLocked || runtime.workInProgress || modal === "world") return;
       const overlay = overlayRef.current;
-      if (!overlay.critical && runtime.visit) {
+      if (!overlay.critical && modal === "visit" && runtime.visit) {
         if (e.key === "Escape") {
           runtime.visitChoice(runtime.visit, "leave");
           setDialogueActorId(null);
@@ -1660,7 +1665,14 @@ export function App({ runtime, onReady, active = true }: { runtime: Runtime; wri
     }
     if (c.type === "interact" && c.action === "follow")
       runtime.startFollow(c.target);
-    else runtime.command(c);
+    else {
+      runtime.command(c);
+      const answered = !runtime.visit ? runtime.engine.doorAnswer : undefined;
+      if (answered) {
+        runtime.engine.doorAnswer = runtime.engine.doorReply = undefined;
+        openDialogue(answered);
+      }
+    }
   };
   const [timeAim, setTimeAim] = useState<number>();
   const openTime = (step: number) => {
@@ -3273,6 +3285,7 @@ export function App({ runtime, onReady, active = true }: { runtime: Runtime; wri
         <div
           className="modal-backdrop"
           onMouseDown={(e) => {
+            if (modal === "visit" && e.detail >= 2) { e.preventDefault(); return; }
             if (e.target === e.currentTarget) dismiss();
           }}
         >
@@ -3281,17 +3294,17 @@ export function App({ runtime, onReady, active = true }: { runtime: Runtime; wri
             className={`modal modal-${modal}`}
             role="dialog"
             aria-modal="true"
-            aria-label={visit?.title ?? modal}
+            aria-label={modal === "visit" ? visit?.title : modal}
             data-modal="true"
           >
             <button
               className="close-modal icon-button"
               aria-label="Close dialog"
-              onClick={dismiss}
+              onClick={(e) => { if (modal !== "visit" || e.detail < 2) dismiss(); }}
             >
               <X size={20} />
             </button>
-            {visit && (
+            {modal === "visit" && visit && (
               <>
                 <div className="visit-header">
                   <Sprite name={visit.place.sprite} scale={1} maxSize={76} />
@@ -3318,7 +3331,7 @@ export function App({ runtime, onReady, active = true }: { runtime: Runtime; wri
                   {visit.phase === "confirm" && <button key="confirm" className="visit-risk" onClick={e => {
                     if (e.detail < 2) runtime.visitChoice(visit, "confirm");
                   }}>Go in anyway</button>}
-                  <button key="leave" className="visit-leave" onClick={dismiss}>{visit.phase === "confirm" ? "Cancel" : "Leave"}</button>
+                  <button key="leave" className="visit-leave" onClick={e => { if (e.detail < 2) dismiss(); }}>{visit.phase === "confirm" ? "Cancel" : "Leave"}</button>
                   {visit.phase !== "confirm" && !visit.invited && visit.open &&
                     <button key="risk" className="visit-risk" onClick={() => runtime.visitChoice(visit, "risk")}>Go in uninvited</button>}
                 </div>

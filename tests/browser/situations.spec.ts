@@ -386,7 +386,8 @@ test.describe("private visits", () => {
     await expect(page.getByRole("dialog")).toHaveCount(0);
     expect(await pos()).toEqual(host.from);
     await page.keyboard.press("f");
-    await dialog.getByText("Go in uninvited").click();
+    await dialog.getByText("Go in uninvited").dblclick();
+    await expect(dialog.getByText("Go in anyway")).toBeVisible();
     await expect(dialog.getByText("Cancel")).toBeFocused();
     await dialog.getByText("Cancel").click();
     await expect(page.getByRole("dialog")).toHaveCount(0);

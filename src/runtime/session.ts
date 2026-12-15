@@ -1608,9 +1608,10 @@ export class Runtime {
     if (choice === "risk" && door.open && !shown.invited) this.visit = { ...shown, phase: "confirm", reply: undefined, speaker: undefined };
     if (choice === "confirm" && phase === "confirm" && door.open) this.command({ ...enter, uninvited: true });
     if (choice === "enter" && shown.invited) this.command(enter);
-    if (choice === "talk" && phase === "reply" && speaker && !e.validate({ type: "interact", action: "talk", target: speaker.id })) {
+    const canTalk = (a?: Actor) => !!a && (a.shuns ?? 0) <= s.clock && !e.validate({ type: "interact", action: "talk", target: a.id });
+    if (choice === "talk" && phase === "reply" && canTalk(speaker)) {
       this.emit(false);
-      return speaker.id;
+      return speaker!.id;
     }
     if (choice === "ask" && phase === "ask") {
       const result = this.dispatch({ type: "interact", action: "knock", target: door.id });
@@ -1618,7 +1619,7 @@ export class Runtime {
         const actor = s.actors.find(a => a.id === e.doorAnswer);
         this.visit = { ...shown, phase: "reply", revision: s.revision, open: !!door.open,
           reply: e.doorReply, invited: !!door.open && !e.visitDoor(enter) && e.doorVerdict(place, "player") === "open",
-          speaker: actor && !e.validate({ type: "interact", action: "talk", target: actor.id }) ? actor : undefined };
+          speaker: canTalk(actor) ? actor : undefined };
       }
       e.doorAnswer = e.doorReply = undefined;
       this.syncAmbient();
