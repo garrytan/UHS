@@ -34,6 +34,13 @@ gate, a `-v2` file. Many of those pairs are still here. Do the opposite:
 - If a larger consolidation is worth doing but outside your task, say so in
   your reply rather than starting a parallel version.
 
+**Four rules warn; they do not hold up landing.** They are: extend what exists
+and leave no old twin, keep the docs true, no AI-generated images as game art,
+and plain modern English for player-facing text. All four still apply to
+everyone writing code or art here. If a change breaks one, name the breach in
+the pull request and fix it afterwards. This loosens nothing else:
+`npm run check` and the `--paid` approval and spend cap still block.
+
 ## Read only what the task needs
 
 **Do not read the docs to orient yourself.** This file is the orientation.
